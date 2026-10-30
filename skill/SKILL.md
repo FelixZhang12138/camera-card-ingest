@@ -68,4 +68,4 @@ timeout 170 python3 cull.py vscan ~/mnt/e/相机原片/视频                   
 ## 6. 收尾
 
 - 在项目文档里记一笔：这张卡的日期范围、数量、导入记录在哪个文件夹。
-- 工具有改动就提交到仓库。
+- 工具有改动就提交到仓库。如果仓库还没推送过（截至 2026-10-30 还没有），代码和完整提交记录在 `E:\相机原片\_工具\camera-card-ingest.bundle`：用 `device_stage_files` 把它拿到云端，`git clone` 这个 bundle，提交后再推送；同时更新 E 盘上的 bundle。
