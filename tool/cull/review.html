@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>选片台</title>
+<style>
+/* 中性灰底：判断曝光时不受背景色干扰；唯一的强调色是印样上的红色油性笔圈 */
+:root{
+  --surround:#2b2b2b; --panel:#232323; --line:#3a3a3a; --text:#e8e6e3; --dim:#9a9894;
+  --pencil:#e2442f; --portrait:#e2442f; --landscape:#3fa7a0; --still:#d4a23a; --none:#c9c6c0;
+  --focus:#f2f0ec;
+  font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--surround);color:var(--text);font-size:14px;line-height:1.5}
+button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:4px;padding:4px 10px;cursor:pointer}
+button:hover{border-color:var(--dim)}
+button:focus-visible,.tile:focus-visible,.date:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.app{display:grid;grid-template-columns:200px 1fr;grid-template-rows:auto 1fr;height:100vh}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:15px;font-weight:600;margin:0}
+.tabs{display:flex;gap:4px}
+.tabs button[aria-selected=true]{background:var(--text);color:var(--surround);border-color:var(--text)}
+.stat{color:var(--dim)} .stat b{color:var(--text);font-weight:600}
+.spacer{flex:1}
+.saved{color:var(--dim);font-size:12px;min-width:5em;text-align:right}
+nav.rail{overflow:auto;border-right:1px solid var(--line);background:var(--panel);padding:6px 0}
+.date{display:block;width:100%;text-align:left;border:0;border-radius:0;padding:6px 14px}
+.date[aria-current=true]{background:#343434}
+.date .d{display:block}
+.date .m{display:flex;justify-content:space-between;color:var(--dim);font-size:12px}
+.bar{height:2px;background:var(--line);margin-top:4px}.bar i{display:block;height:100%;background:var(--dim)}
+.date.done .bar i{background:var(--text)}
+main{position:relative;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:14px;position:relative}
+.stage img{max-width:100%;max-height:100%;object-fit:contain;display:block;box-shadow:0 0 0 1px #000}
+.stage.zoom{overflow:auto;display:block;padding:0}
+.stage.zoom img{max-width:none;max-height:none}
+.caption{display:flex;gap:16px;align-items:baseline;padding:0 16px 6px;color:var(--dim);font-size:13px;flex-wrap:wrap}
+.caption .name{color:var(--text)}
+.flag{color:var(--still)}
+.strip{display:flex;gap:10px;padding:10px 16px 14px;overflow-x:auto;border-top:1px solid var(--line);background:var(--panel);min-height:118px}
+.th{position:relative;flex:none;height:92px;cursor:pointer;border:0;padding:0;border-radius:0}
+.th img{height:100%;display:block}
+.th[aria-current=true]{outline:2px solid var(--focus);outline-offset:3px}
+.th.soft img{opacity:.45}
+.star{position:absolute;left:4px;top:2px;font-size:13px;color:#fff;text-shadow:0 0 3px #000}
+/* 油性笔圈 */
+.mark{position:absolute;inset:-5px;border:3px solid var(--c,var(--pencil));border-radius:46% 54% 50% 48%/52% 46% 54% 48%;pointer-events:none;transform:rotate(-1.5deg)}
+.mark span{position:absolute;right:-4px;bottom:-12px;background:var(--c);color:#1a1a1a;font-size:11px;font-weight:700;padding:0 5px;border-radius:2px}
+.c-人像{--c:var(--portrait)} .c-风景{--c:var(--landscape)} .c-静物{--c:var(--still)} .c-未分类{--c:var(--none)}
+.grid{flex:1;overflow:auto;padding:18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:22px 16px;align-content:start}
+.tile{position:relative;border:0;padding:0;border-radius:0;background:none;text-align:left}
+.tile img{width:100%;aspect-ratio:3/2;object-fit:contain;background:#1f1f1f;display:block}
+.tile .n{position:absolute;right:4px;top:4px;background:rgba(0,0,0,.65);font-size:11px;padding:0 5px;border-radius:2px}
+.tile.seen:not(.picked) img{opacity:.5}
+.gridbar{display:flex;gap:12px;align-items:center;padding:10px 18px;border-top:1px solid var(--line);background:var(--panel)}
+.help{position:absolute;inset:0;background:rgba(20,20,20,.94);display:none;align-items:center;justify-content:center;z-index:5}
+.help.on{display:flex}
+.help dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;max-width:560px}
+.help dt{text-align:right}.help dd{margin:0;color:var(--dim)}
+kbd{border:1px solid var(--dim);border-bottom-width:2px;border-radius:3px;padding:0 5px;font-family:inherit;font-size:12px;color:var(--text)}
+.empty{margin:auto;color:var(--dim);text-align:center;max-width:32em;padding:40px}
+/* 视频 */
+.vgrid{flex:1;overflow:auto;padding:18px}
+.vday h2{font-size:14px;font-weight:600;margin:18px 0 10px;color:var(--dim)}
+.vday .row{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}
+.clip{background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.clip.del{border-color:var(--pencil)} .clip.del .cover img{opacity:.35}
+.cover{position:relative;border:0;border-radius:0;padding:0;display:block;width:100%}
+.cover img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#1f1f1f}
+.cover .dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.7);padding:0 6px;border-radius:2px;font-size:12px}
+.clip .meta{padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:var(--dim)}
+.clip .meta b{color:var(--text);font-weight:500}
+.clip.del .tog{border-color:var(--pencil);color:var(--pencil)}
+.player{position:fixed;inset:0;background:rgba(0,0,0,.92);display:none;align-items:center;justify-content:center;z-index:9;flex-direction:column;gap:10px}
+.player.on{display:flex}
+.player video{max-width:92vw;max-height:82vh}
+@media (max-width:800px){.app{grid-template-columns:1fr}nav.rail{display:none}}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>选片台</h1>
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tabP" aria-selected="true">照片</button>
+      <button role="tab" id="tabV" aria-selected="false">视频</button>
+    </div>
+    <span class="stat" id="stat"></span>
+    <span class="spacer"></span>
+    <button id="modeBtn" title="G">网格</button>
+    <button id="helpBtn" title="?">快捷键</button>
+    <span class="saved" id="saved"></span>
+  </header>
+  <nav class="rail" id="rail" aria-label="拍摄日期"></nav>
+  <main id="main"></main>
+</div>
+<div class="help" id="help" role="dialog" aria-label="快捷键">
+  <dl>
+    <dt><kbd>Enter</kbd></dt><dd>采用这一组的建议（★）并进入下一组</dd>
+    <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>组内切换</dd>
+    <dt><kbd>↓</kbd> <kbd>↑</kbd></dt><dd>下一组 / 上一组</dd>
+    <dt><kbd>空格</kbd></dt><dd>选中 / 取消当前这张（沿用上次的分类）</dd>
+    <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></dt><dd>选中并归为 人像 / 风景 / 静物 / 未分类</dd>
+    <dt><kbd>X</kbd></dt><dd>这一组一张都不要，进入下一组</dd>
+    <dt><kbd>Z</kbd></dt><dd>撤销</dd>
+    <dt><kbd>F</kbd></dt><dd>100% 查看原图（再按一次返回）</dd>
+    <dt><kbd>G</kbd></dt><dd>单组 / 整天网格 切换。网格里点一下 = 选中这一组的建议</dd>
+    <dt><kbd>Esc</kbd></dt><dd>关闭这个说明</dd>
+  </dl>
+</div>
+<div class="player" id="player"><video id="video" controls preload="metadata"></video><button id="closeV">关闭（Esc）</button></div>
+
+<script>
+const CATS=['人像','风景','静物','未分类'];
+const $=s=>document.querySelector(s);
+let idx=null, vidx=null, byId={}, groups=[], dates=[];
+let picks={shots:{},groups:{},lastCat:'未分类'}, vpicks={clips:{}};
+let tab='photo', mode='single', gi=0, fi=0, zoom=false, undo=[];
+
+async function load(){
+  idx=await (await fetch('/api/index')).json();
+  vidx=await (await fetch('/api/vindex')).json();
+  const p=await (await fetch('/api/picks')).json(); if(p&&p.shots) picks=Object.assign(picks,p);
+  const vp=await (await fetch('/api/vpicks')).json(); if(vp&&vp.clips) vpicks=vp;
+  (idx.shots||[]).forEach(s=>byId[s.id]=s);
+  groups=idx.groups||[]; dates=idx.dates||[];
+  const first=groups.findIndex(g=>!picks.groups[g.id]); gi=first<0?0:first;
+  if(!groups.length && vidx.clips && vidx.clips.length) tab='video';
+  render();
+}
+let saveT=null;
+function save(){
+  $('#saved').textContent='保存中…'; clearTimeout(saveT);
+  saveT=setTimeout(async()=>{
+    try{
+      const body=tab==='photo'?picks:vpicks, url=tab==='photo'?'/api/picks':'/api/vpicks';
+      const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      $('#saved').textContent=r.ok?'已保存':'保存失败';
+    }catch(e){$('#saved').textContent='保存失败：选片窗口关了？';}
+  },300);
+}
+function snap(){undo.push(JSON.stringify(picks)); if(undo.length>300) undo.shift();}
+function doUndo(){ if(!undo.length) return; picks=JSON.parse(undo.pop()); save(); render(); }
+function pickedIn(g){return g.shots.filter(id=>picks.shots[id]);}
+function setPick(id,cat){ snap(); if(cat===null) delete picks.shots[id]; else {picks.shots[id]=cat; picks.lastCat=cat;} save(); }
+function markSeen(g){ if(!picks.groups[g.id]){picks.groups[g.id]={reviewed:true}; save();} }
+function curGroup(){return groups[gi];}
+function goGroup(n){ const g=curGroup(); if(g) markSeen(g); gi=Math.max(0,Math.min(groups.length-1,n)); fi=Math.max(0,curGroup().shots.indexOf(curGroup().suggest)); zoom=false; render(); }
+function dateStats(d){
+  const gs=groups.filter(g=>g.date===d.date);
+  return {total:gs.length, seen:gs.filter(g=>picks.groups[g.id]).length, picked:gs.reduce((a,g)=>a+pickedIn(g).length,0)};
+}
+function fmtTime(iso){return iso?iso.slice(11,19):'';}
+function markHTML(id){const c=picks.shots[id]; return c?`<i class="mark c-${c}"><span>${c}</span></i>`:'';}
+
+function renderRail(){
+  if(tab==='video'){
+    const days=[...new Set((vidx.clips||[]).map(c=>c.date))].sort();
+    $('#rail').innerHTML=days.map(d=>{const cs=vidx.clips.filter(c=>c.date===d); const del=cs.filter(c=>vpicks.clips[c.id]==='delete').length;
+      return `<button class="date" data-vd="${d}"><span class="d">${d}</span><span class="m"><span>${cs.length} 段</span><span>${del?('删 '+del):''}</span></span></button>`}).join('');
+    return;
+  }
+  const cur=curGroup()?curGroup().date:'';
+  $('#rail').innerHTML=dates.map(d=>{const s=dateStats(d);
+    return `<button class="date ${s.seen===s.total?'done':''}" data-d="${d.date}" aria-current="${d.date===cur}">
+      <span class="d">${d.date}</span>
+      <span class="m"><span>${d.shots} 张 / ${s.total} 组</span><span>${s.picked?('选 '+s.picked):''}</span></span>
+      <span class="bar"><i style="width:${s.total?100*s.seen/s.total:0}%"></i></span></button>`}).join('');
+  const el=$('#rail [aria-current=true]'); if(el) el.scrollIntoView({block:'nearest'});
+}
+function renderStat(){
+  if(tab==='video'){const cs=vidx.clips||[]; const del=cs.filter(c=>vpicks.clips[c.id]==='delete');
+    $('#stat').innerHTML=`<b>${cs.length}</b> 段视频 · 标记删除 <b>${del.length}</b>（${gb(del.reduce((a,c)=>a+c.size,0))}）`; return;}
+  const seen=groups.filter(g=>picks.groups[g.id]).length, n=Object.keys(picks.shots).length;
+  $('#stat').innerHTML=`已看 <b>${seen}</b> / ${groups.length} 组　已选 <b>${n}</b> 张`;
+}
+function gb(b){return (b/1073741824).toFixed(1)+' GB';}
+
+function renderSingle(){
+  const g=curGroup(); if(!g){$('#main').innerHTML='<p class="empty">还没有照片。先运行 1-扫描照片.bat。</p>';return;}
+  const id=g.shots[fi], s=byId[id];
+  const flags=[...(s.flags||[]), ...(s.blurry?['可能糊']:[])];
+  $('#main').innerHTML=`
+    <div class="stage ${zoom?'zoom':''}" id="stage"><img alt="${s.name}" src="${zoom?'/orig/'+id:'/cache/'+id+'_l.jpg'}"></div>
+    <div class="caption"><span class="name">${s.name}${s.raw?'（含 RAW）':''}</span><span>${fmtTime(s.time)}</span>
+      <span>组 ${gi+1}/${groups.length} · 第 ${fi+1}/${g.shots.length} 张</span>
+      ${g.shots.length>1?`<span>清晰度 ${Math.round((s.sharp_rel||1)*100)}%</span>`:''}
+      ${id===g.suggest&&g.shots.length>1?'<span>★ 建议</span>':''}
+      ${flags.map(f=>`<span class="flag">${f}</span>`).join('')}
+      ${picks.shots[id]?`<span style="color:var(--pencil)">已选：${picks.shots[id]}</span>`:''}</div>
+    <div class="strip" id="strip">${g.shots.map((x,i)=>{const t=byId[x];
+      return `<button class="th ${t.blurry?'soft':''}" data-i="${i}" aria-current="${i===fi}" aria-label="${t.name}">
+        <img src="/cache/${x}_s.jpg" alt="">${x===g.suggest&&g.shots.length>1?'<span class="star">★</span>':''}${markHTML(x)}</button>`}).join('')}</div>`;
+  const a=$('#strip [aria-current=true]'); if(a) a.scrollIntoView({block:'nearest',inline:'nearest'});
+  // 预加载下一组大图
+  const n=groups[gi+1]; if(n) n.shots.slice(0,4).forEach(x=>{const im=new Image(); im.src='/cache/'+x+'_l.jpg';});
+}
+let gridFocus=0;
+function renderGrid(){
+  const g=curGroup(); if(!g){renderSingle();return;}
+  const day=groups.map((x,i)=>[x,i]).filter(([x])=>x.date===g.date);
+  $('#main').innerHTML=`<div class="grid" id="grid">${day.map(([x,i],k)=>{
+      const show=pickedIn(x)[0]||x.suggest;
+      return `<button class="tile ${picks.groups[x.id]?'seen':''} ${pickedIn(x).length?'picked':''}" data-g="${i}" data-k="${k}" title="点一下选中建议；双击打开这一组">
+        <img loading="lazy" src="/cache/${show}_s.jpg" alt="${byId[show].name}">${x.shots.length>1?`<span class="n">${x.shots.length} 张</span>`:''}${markHTML(show)}</button>`}).join('')}</div>
+    <div class="gridbar"><span>${g.date}：点一下 = 选中这一组的建议（分类：${picks.lastCat}，按 1–4 改）；双击 = 打开这一组细看</span><span class="spacer"></span>
+      <button id="dayDone">这一天看完了，下一天</button></div>`;
+  gridFocus=Math.min(gridFocus,day.length-1);
+  const t=document.querySelectorAll('.tile')[gridFocus]; if(t) t.focus({preventScroll:false});
+}
+function renderVideo(){
+  const cs=vidx.clips||[];
+  if(!cs.length){$('#main').innerHTML='<p class="empty">还没有扫描视频。先运行 3-扫描视频.bat。</p>';return;}
+  const days=[...new Set(cs.map(c=>c.date))].sort();
+  $('#main').innerHTML=`<div class="vgrid" id="vgrid">${days.map(d=>`<section class="vday" id="vd-${d}"><h2>${d}</h2><div class="row">${
+    cs.filter(c=>c.date===d).map(c=>{const del=vpicks.clips[c.id]==='delete';
+      return `<div class="clip ${del?'del':''}"><button class="cover" data-play="${c.id}" aria-label="播放 ${c.name}"><img loading="lazy" src="/vcache/${c.id}.jpg" alt=""><span class="dur">${dur(c.duration)}</span></button>
+      <div class="meta"><span><b>${c.name}</b> ${c.vh?c.vh+'p':''}${c.fps?' '+Math.round(c.fps):''} · ${gb(c.size)}</span>
+      <button class="tog" data-tog="${c.id}">${del?'已标删除':'保留'}</button></div></div>`}).join('')}</div></section>`).join('')}</div>`;
+}
+function dur(s){s=Math.round(s||0);const m=Math.floor(s/60);return m+':'+String(s%60).padStart(2,'0');}
+function render(){
+  $('#tabP').setAttribute('aria-selected',tab==='photo'); $('#tabV').setAttribute('aria-selected',tab==='video');
+  $('#modeBtn').style.display=tab==='photo'?'':'none';
+  $('#modeBtn').textContent=mode==='single'?'整天网格':'单组细看';
+  renderRail(); renderStat();
+  if(tab==='video') renderVideo(); else if(mode==='grid') renderGrid(); else renderSingle();
+}
+
+document.addEventListener('click',e=>{
+  const t=e.target.closest('button'); if(!t) return;
+  if(t.id==='tabP'){tab='photo';render();}
+  else if(t.id==='tabV'){tab='video';render();}
+  else if(t.id==='modeBtn'){mode=mode==='single'?'grid':'single';render();}
+  else if(t.id==='helpBtn'){$('#help').classList.toggle('on');}
+  else if(t.dataset.d){const k=groups.findIndex(g=>g.date===t.dataset.d&&!picks.groups[g.id]); goGroup(k>=0?k:groups.findIndex(g=>g.date===t.dataset.d)); gridFocus=0;}
+  else if(t.dataset.vd){const s=document.getElementById('vd-'+t.dataset.vd); if(s) s.scrollIntoView();}
+  else if(t.dataset.i!==undefined){fi=+t.dataset.i;zoom=false;renderSingle();}
+  else if(t.dataset.g!==undefined){ clearTimeout(clickT); if(e.detail>1) return; const gg=+t.dataset.g, kk=+t.dataset.k; clickT=setTimeout(()=>{gridFocus=kk; gridToggle(gg);},230);}
+  else if(t.id==='dayDone'){dayDone();}
+  else if(t.dataset.tog){const id=t.dataset.tog; vpicks.clips[id]=vpicks.clips[id]==='delete'?'keep':'delete'; save(); renderVideo(); renderStat(); renderRail();}
+  else if(t.dataset.play){const v=$('#video'); v.src='/video/'+t.dataset.play; $('#player').classList.add('on'); v.play().catch(()=>{});}
+  else if(t.id==='closeV'){closePlayer();}
+});
+let clickT=null;
+document.addEventListener('dblclick',e=>{const t=e.target.closest('.tile'); if(t){clearTimeout(clickT);gi=+t.dataset.g; fi=Math.max(0,curGroup().shots.indexOf(curGroup().suggest)); mode='single'; render();}});
+function closePlayer(){const v=$('#video'); v.pause(); v.removeAttribute('src'); v.load(); $('#player').classList.remove('on');}
+function gridToggle(i){
+  const g=groups[i], have=pickedIn(g);
+  snap();
+  if(have.length) have.forEach(id=>delete picks.shots[id]); else picks.shots[g.suggest]=picks.lastCat;
+  picks.groups[g.id]={reviewed:true}; save(); gi=i; render();
+}
+function dayDone(){
+  const d=curGroup().date; snap();
+  groups.forEach(g=>{if(g.date===d) picks.groups[g.id]={reviewed:true};}); save();
+  const nxt=groups.findIndex(g=>g.date>d); if(nxt>=0){gi=nxt; gridFocus=0;} render();
+}
+document.addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey) return;
+  const k=e.key;
+  if(k==='Escape'){ $('#help').classList.remove('on'); if($('#player').classList.contains('on')) closePlayer(); else if(zoom){zoom=false;renderSingle();} return;}
+  if(k==='?'){ $('#help').classList.toggle('on'); return;}
+  if(tab!=='photo'||!groups.length) return;
+  if(k==='g'||k==='G'){ if(mode==='single'){gridFocus=Math.max(0,groups.filter(g=>g.date===curGroup().date).indexOf(curGroup()));} mode=mode==='single'?'grid':'single'; render(); e.preventDefault(); return;}
+  if(k==='z'||k==='Z'){ doUndo(); e.preventDefault(); return;}
+  if(['1','2','3','4'].includes(k)){
+    const cat=CATS[+k-1];
+    if(mode==='single'){ setPick(curGroup().shots[fi],cat); renderSingle(); renderRail(); renderStat(); }
+    else { picks.lastCat=cat; const g=curGroup(); const ids=pickedIn(g); if(ids.length){snap(); ids.forEach(id=>picks.shots[id]=cat);} save(); render(); }
+    e.preventDefault(); return;
+  }
+  if(mode==='grid'){
+    const tiles=[...document.querySelectorAll('.tile')]; if(!tiles.length) return;
+    const cols=Math.max(1,Math.round($('#grid').clientWidth/(tiles[0].offsetWidth+16)));
+    const mv={ArrowRight:1,ArrowLeft:-1,ArrowDown:cols,ArrowUp:-cols}[k];
+    if(mv){gridFocus=Math.max(0,Math.min(tiles.length-1,gridFocus+mv)); gi=+tiles[gridFocus].dataset.g; tiles[gridFocus].focus(); e.preventDefault(); return;}
+    if(k===' '){gridToggle(+tiles[gridFocus].dataset.g); e.preventDefault(); return;}
+    if(k==='Enter'){gi=+tiles[gridFocus].dataset.g; fi=Math.max(0,curGroup().shots.indexOf(curGroup().suggest)); mode='single'; render(); e.preventDefault(); return;}
+    return;
+  }
+  const g=curGroup();
+  if(k==='ArrowRight'){fi=Math.min(g.shots.length-1,fi+1);zoom=false;renderSingle();}
+  else if(k==='ArrowLeft'){fi=Math.max(0,fi-1);zoom=false;renderSingle();}
+  else if(k==='ArrowDown'){goGroup(gi+1);}
+  else if(k==='ArrowUp'){goGroup(gi-1);}
+  else if(k==='Enter'){ if(!pickedIn(g).length) setPick(g.suggest,picks.lastCat); goGroup(gi+1);}
+  else if(k===' '){const id=g.shots[fi]; setPick(id,picks.shots[id]?null:picks.lastCat); renderSingle(); renderRail(); renderStat();}
+  else if(k==='x'||k==='X'){ if(pickedIn(g).length){snap(); pickedIn(g).forEach(id=>delete picks.shots[id]); save();} goGroup(gi+1);}
+  else if(k==='f'||k==='F'){zoom=!zoom; renderSingle();}
+  else return;
+  e.preventDefault();
+});
+load().catch(e=>{$('#main').innerHTML=`<p class="empty">读取失败：${e.message}。确认选片窗口（黑色命令行）还开着。</p>`;});
+</script>
+</body>
+</html>
