@@ -35,6 +35,7 @@ VIDEO_EXT = {'.mp4', '.mov', '.mts', '.m2ts', '.avi', '.mxf'}
 SKIP_DIRS = {'_选片', '_视频总览', '_待修图', '_待删除', '_导入记录', '_工具', '代理'}
 CATEGORIES = ['人像', '风景', '静物', '未分类']
 WORK = '_选片'
+ANALYSIS_VERSION = 2  # 改了分析方法就加 1，旧缓存自动作废
 VWORK = '_视频总览'
 HERE = os.path.dirname(os.path.abspath(__file__))
 # 默认目录：本工具放在 <归档>/_工具/cull/ 时，照片 = <归档>/照片，视频 = <归档>/视频
@@ -189,6 +190,23 @@ def analyze(job):
                     return shot_id, {'error': 'HEIF 需要 pip install pillow-heif'}
             img = Image.open(src)
         when = _exif_time(img)
+        orient = 1
+        try:
+            orient = int(img.getexif().get(0x0112) or 1)
+        except Exception:
+            pass
+        full_size = img.size
+        # Sony 等相机的 JPG 是 MPO：文件末尾带一张约 1600px 的预览。只读这一小块，IO 少 20 倍以上。
+        use_preview = False
+        if getattr(img, 'n_frames', 1) > 1:
+            try:
+                img.seek(1)
+                if min(img.size) >= 900:
+                    use_preview = True
+                else:
+                    img.seek(0)
+            except Exception:
+                img.seek(0)
         if when is None and raw_when:
             try:
                 when = dt.datetime.strptime(raw_when[:19], '%Y:%m:%d %H:%M:%S')
@@ -196,11 +214,21 @@ def analyze(job):
                 pass
         if when is None:
             when = dt.datetime.fromtimestamp(mtime)
-        try:
-            img.draft('RGB', (1600, 1600))
-        except Exception:
-            pass
-        img = ImageOps.exif_transpose(img).convert('RGB')
+        if use_preview:
+            img = img.convert('RGB')
+            tr = {2: Image.FLIP_LEFT_RIGHT, 3: Image.ROTATE_180, 4: Image.FLIP_TOP_BOTTOM, 5: Image.TRANSPOSE,
+                  6: Image.ROTATE_270, 7: Image.TRANSVERSE, 8: Image.ROTATE_90}.get(orient)
+            if tr is not None:
+                img = img.transpose(tr)
+            if orient in (5, 6, 7, 8):
+                full_size = (full_size[1], full_size[0])
+        else:
+            try:
+                img.draft('RGB', (1600, 1600))
+            except Exception:
+                pass
+            img = ImageOps.exif_transpose(img).convert('RGB')
+            full_size = img.size if ext in RAW_EXT else full_size if orient not in (5, 6, 7, 8) else (full_size[1], full_size[0])
         big = img.copy()
         big.thumbnail((1600, 1600), Image.LANCZOS)
         big.save(os.path.join(cache_dir, shot_id + '_l.jpg'), quality=82)
@@ -236,7 +264,7 @@ def analyze(job):
             flags.append('欠曝')
         return shot_id, {
             'time': when.isoformat(timespec='milliseconds'),
-            'w': img.width, 'h': img.height,
+            'w': full_size[0], 'h': full_size[1],
             'sharp': round(sharp, 2), 'mean': round(mean, 1), 'hi': round(hi, 4), 'lo': round(lo, 4),
             'dhash': '%016x' % dh, 'flags': flags,
         }
@@ -310,46 +338,78 @@ def build_groups(shots):
     return groups
 
 
-def cmd_scan(root, workers):
-    root = os.path.abspath(root)
-    work = os.path.join(root, WORK)
-    cache = os.path.join(work, 'cache')
-    os.makedirs(cache, exist_ok=True)
-    old = {s['id']: s for s in read_json(os.path.join(work, 'index.json'), {}).get('shots', [])}
-    shots = collect_shots(root)
-    jobs = []
-    for k, s in shots.items():
-        o = old.get(k)
-        if o and o.get('size') == s['size'] and o.get('mtime') == s['mtime'] and 'error' not in o \
-                and os.path.exists(os.path.join(cache, k + '_s.jpg')):
-            s.update({x: o[x] for x in ('time', 'w', 'h', 'sharp', 'mean', 'hi', 'lo', 'dhash', 'flags')})
-        else:
-            jobs.append((k, os.path.join(root, s['rel']), cache, s['mtime']))
-    log('共 %d 个镜头，需要分析 %d 个（其余沿用缓存）' % (len(shots), len(jobs)))
-    t0, done, errors = time.time(), 0, 0
-    if jobs:
-        with cf.ProcessPoolExecutor(max_workers=workers) as ex:
-            for k, res in ex.map(analyze, jobs, chunksize=4):
-                shots[k].update(res)
-                done += 1
-                errors += 'error' in res
-                if done % 50 == 0 or done == len(jobs):
-                    el = time.time() - t0
-                    log('  %d/%d  %.1f 张/秒  剩余约 %d 分钟' % (done, len(jobs), done / el, (len(jobs) - done) / (done / el) / 60))
+def _write_index(work, root, shots):
     groups = build_groups(shots)
     dates = {}
     for g in groups:
         d = dates.setdefault(g['date'], {'date': g['date'], 'groups': 0, 'shots': 0})
         d['groups'] += 1
         d['shots'] += len(g['shots'])
+    pending = sum(1 for s in shots.values() if 'time' not in s and 'error' not in s)
     write_json(os.path.join(work, 'index.json'), {
-        'root': root, 'scanned': dt.datetime.now().isoformat(timespec='seconds'),
+        'root': root, 'version': ANALYSIS_VERSION, 'scanned': dt.datetime.now().isoformat(timespec='seconds'), 'pending': pending,
         'shots': sorted(shots.values(), key=lambda s: (s['date'], s.get('time', ''), s['name'])),
         'groups': groups, 'dates': sorted(dates.values(), key=lambda d: d['date']),
         'categories': CATEGORIES,
     })
+    return groups, dates, pending
+
+
+def cmd_scan(root, workers, time_limit=0):
+    """time_limit>0：到时间就存好进度退出，再运行一次会接着做。"""
+    root = os.path.abspath(root)
+    work = os.path.join(root, WORK)
+    cache = os.path.join(work, 'cache')
+    os.makedirs(cache, exist_ok=True)
+    prev = read_json(os.path.join(work, 'index.json'), {})
+    old = {s['id']: s for s in prev.get('shots', [])} if prev.get('version') == ANALYSIS_VERSION else {}
+    shots = collect_shots(root)
+    jobs = []
+    for k, s in shots.items():
+        o = old.get(k)
+        if o and o.get('size') == s['size'] and o.get('mtime') == s['mtime'] and 'error' not in o and 'time' in o \
+                and os.path.exists(os.path.join(cache, k + '_s.jpg')):
+            s.update({x: o[x] for x in ('time', 'w', 'h', 'sharp', 'mean', 'hi', 'lo', 'dhash', 'flags')})
+        else:
+            jobs.append((k, os.path.join(root, s['rel']), cache, s['mtime']))
+    jobs.sort(key=lambda j: shots[j[0]]['rel'])
+    log('共 %d 个镜头，需要分析 %d 个（其余沿用缓存）' % (len(shots), len(jobs)))
+    t0, done, last_ck = time.time(), 0, time.time()
+    stopped = False
+    if jobs:
+        ex = cf.ProcessPoolExecutor(max_workers=workers)
+        it = iter(jobs)
+        running = set()
+        try:
+            while True:
+                while len(running) < workers * 3 and not stopped:
+                    j = next(it, None)
+                    if j is None:
+                        break
+                    running.add(ex.submit(analyze, j))
+                if not running:
+                    break
+                fin, running = cf.wait(running, return_when=cf.FIRST_COMPLETED)
+                for f in fin:
+                    k, res = f.result()
+                    shots[k].update(res)
+                    done += 1
+                    if done % 50 == 0 or done == len(jobs):
+                        el = time.time() - t0
+                        log('  %d/%d  %.1f 张/秒  剩余约 %d 分钟' % (done, len(jobs), done / el, (len(jobs) - done) / (done / el) / 60))
+                if time.time() - last_ck > 60:
+                    _write_index(work, root, shots)
+                    last_ck = time.time()
+                if time_limit and time.time() - t0 > time_limit and not stopped:
+                    stopped = True   # 不再提交新任务，等正在跑的做完
+        finally:
+            ex.shutdown(wait=True)
+    groups, dates, pending = _write_index(work, root, shots)
     bad = [s for s in shots.values() if 'error' in s]
-    log('完成：%d 个镜头 → %d 组，%d 个日期，%d 个无法读取' % (len(shots), len(groups), len(dates), len(bad)))
+    if pending:
+        log('本次先到这里：已分析 %d 个，还剩 %d 个。再运行一次 scan 会接着做。' % (done, pending))
+    else:
+        log('完成：%d 个镜头 → %d 组，%d 个日期，%d 个无法读取' % (len(shots), len(groups), len(dates), len(bad)))
     for s in bad[:20]:
         log('  跳过', s['rel'], s['error'])
 
@@ -626,14 +686,14 @@ def cmd_vapply(root):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
-    a = sub.add_parser('scan'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--workers', type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    a = sub.add_parser('scan'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--workers', type=int, default=max(2, (os.cpu_count() or 2) - 1)); a.add_argument('--time-limit', type=int, default=0, help='秒；到时存好进度退出')
     a = sub.add_parser('vscan'); a.add_argument('root', nargs='?', default=DEF_VIDEOS)
     a = sub.add_parser('serve'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--videos', default=DEF_VIDEOS); a.add_argument('--port', type=int, default=8765); a.add_argument('--no-browser', action='store_true')
     a = sub.add_parser('apply'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--dest'); a.add_argument('--jpg', action='store_true', help='复制 JPG 而不是 RAW')
     a = sub.add_parser('vapply'); a.add_argument('root', nargs='?', default=DEF_VIDEOS)
     x = ap.parse_args()
     if x.cmd == 'scan':
-        cmd_scan(x.root, x.workers)
+        cmd_scan(x.root, x.workers, x.time_limit)
     elif x.cmd == 'vscan':
         cmd_vscan(x.root)
     elif x.cmd == 'serve':

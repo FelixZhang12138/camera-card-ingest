@@ -14,7 +14,10 @@ description: Use when the user wants to import a camera SD card into an archive 
 - `device_bash`（Linux 虚拟机）通常能挂载移动硬盘（E:），但**挂载不了 SD 卡（F:）**：`mnt/f failed to mount`。所以：
   - 读卡只能用 `device_list_dir`（递归最多 2000 条，超了就逐个 `DCIM\<文件夹>` 列）和 `device_stage_files`。
   - 复制必须在 Windows 上跑，也就是让用户双击 `1-导入相机卡.bat`（PowerShell 5.1）。
-- 云端容器不能直接新建 GitHub 仓库；推送需要该仓库已授权给 Claude GitHub App。
+- `device_bash` 每次调用最长 180 秒，**调用结束后后台进程会被关掉**（`nohup`/`setsid` 都没用）。所以长任务都要能分段跑：`cull.py scan --time-limit 120`，反复调用直到 `pending` 为 0。
+- `device_bash` 偶尔会断开（`Device disconnected`）。Windows 上的导入不受影响，重连后看 `_导入记录` 就行。
+- `device_commit_files` 覆盖同一个目标文件时，有时会写进旧版本。更新文件时换一个新的暂存路径（比如 `outputs/v2/`），提交后用 grep 确认。
+- 云端容器不能直接新建 GitHub 仓库（`POST /user/repos` 被拒），只能在用户的 Chrome 里打开 github.com/new 建。推送还需要用户在 Claude GitHub App 的设置里勾选这个仓库。
 
 ## 1. 只读扫描卡（几分钟）
 
@@ -40,13 +43,17 @@ description: Use when the user wants to import a camera SD card into an archive 
 
 ## 4. 扫描（Claude 在 device_bash 里跑，不占用户时间）
 
-等导入和校验结束再跑，不然和复制抢硬盘读写。
+照片复制完（视频还在复制时）就可以开始扫描：读卡是瓶颈，硬盘还有余力。
 
 ```
 cd ~/mnt/e/相机原片/_工具/cull
-python3 cull.py scan  ~/mnt/e/相机原片/照片  --workers 2
-python3 cull.py vscan ~/mnt/e/相机原片/视频          # 用虚拟机里的 ffmpeg
+timeout 170 python3 cull.py scan ~/mnt/e/相机原片/照片 --workers 4 --time-limit 120   # 重复，直到显示「完成」
+timeout 170 python3 cull.py vscan ~/mnt/e/相机原片/视频                                 # 用虚拟机里的 ffmpeg，98 段约 1 分钟
 ```
+
+- Sony 的 JPG 是 MPO 格式，文件末尾带一张 1616×1080 的预览图（约 400 KB）。`scan` 只读这张预览，不读整张 12 MB 的原图。
+- 速度：和复制或校验同时跑时每秒 2–4 张，单独跑时每秒约 9 张。
+- 想抽查分组效果，可以用缓存里的缩略图拼一张对比图，用 `device_stage_files` 拿回来看。
 
 两个命令都是增量的，下一张卡导入后再跑一次就行。
 
