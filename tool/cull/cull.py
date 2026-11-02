@@ -613,14 +613,17 @@ def cmd_serve(root, vroot, port, open_browser=True):
 
 # ---------------------------------------------------------------- apply
 
-def cmd_apply(root, dest, prefer_raw=True):
+def cmd_apply(root, dest, prefer_raw=True, redo_all=False):
+    """只复制还没复制过的精选（记录在 _选片/applied.json），这样修完图把 _待修图 清空也不会重复复制。"""
     root = os.path.abspath(root)
     idx = read_json(os.path.join(root, WORK, 'index.json'), {})
     picks = read_json(os.path.join(root, WORK, 'picks.json'), {})
+    applied_path = os.path.join(root, WORK, 'applied.json')
+    applied = {} if redo_all else read_json(applied_path, {})
     byid = {s['id']: s for s in idx.get('shots', [])}
-    chosen = picks.get('shots', {})
+    chosen = {k: v for k, v in picks.get('shots', {}).items() if k not in applied}
     if not chosen:
-        sys.exit('还没有选中任何照片。')
+        sys.exit('没有新的精选需要复制（已复制过的 %d 张不会重复复制；要全部重来用 --all）。' % len(applied))
     dest = os.path.abspath(dest or os.path.join(os.path.dirname(root), '_待修图'))
     rows, copied, skipped = [], 0, 0
     for k, cat in sorted(chosen.items(), key=lambda kv: (byid.get(kv[0], {}).get('date', ''), byid.get(kv[0], {}).get('time', ''))):
@@ -640,6 +643,8 @@ def cmd_apply(root, dest, prefer_raw=True):
                 shutil.copy2(src, dst)
                 copied += 1
             rows.append([cat, s['date'], s.get('time', ''), rel.replace('/', os.sep), dst])
+        applied[k] = {'cat': cat, 'at': dt.datetime.now().isoformat(timespec='seconds')}
+        write_json(applied_path, applied)
     os.makedirs(dest, exist_ok=True)
     stamp = dt.datetime.now().strftime('%Y%m%d_%H%M')
     with open(os.path.join(dest, '精选清单_%s.csv' % stamp), 'w', newline='', encoding='utf-8-sig') as f:
@@ -689,7 +694,7 @@ def main():
     a = sub.add_parser('scan'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--workers', type=int, default=max(2, (os.cpu_count() or 2) - 1)); a.add_argument('--time-limit', type=int, default=0, help='秒；到时存好进度退出')
     a = sub.add_parser('vscan'); a.add_argument('root', nargs='?', default=DEF_VIDEOS)
     a = sub.add_parser('serve'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--videos', default=DEF_VIDEOS); a.add_argument('--port', type=int, default=8765); a.add_argument('--no-browser', action='store_true')
-    a = sub.add_parser('apply'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--dest'); a.add_argument('--jpg', action='store_true', help='复制 JPG 而不是 RAW')
+    a = sub.add_parser('apply'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--dest'); a.add_argument('--jpg', action='store_true', help='复制 JPG 而不是 RAW'); a.add_argument('--all', action='store_true', help='忽略复制记录，全部重新复制')
     a = sub.add_parser('vapply'); a.add_argument('root', nargs='?', default=DEF_VIDEOS)
     x = ap.parse_args()
     if x.cmd == 'scan':
@@ -699,7 +704,7 @@ def main():
     elif x.cmd == 'serve':
         cmd_serve(x.root, x.videos, x.port, not x.no_browser)
     elif x.cmd == 'apply':
-        cmd_apply(x.root, x.dest, prefer_raw=not x.jpg)
+        cmd_apply(x.root, x.dest, prefer_raw=not x.jpg, redo_all=x.all)
     elif x.cmd == 'vapply':
         cmd_vapply(x.root)
 
