@@ -18,6 +18,7 @@ scan 依赖 Pillow + numpy；vscan 的预览帧需要 Pillow；其余只依赖�
 import argparse
 import concurrent.futures as cf
 import csv
+import functools
 import datetime as dt
 import hashlib
 import io
@@ -75,6 +76,7 @@ STATE_OVERRIDE = os.environ.get('CULL_STATE')  # 测试用：所有选片记录�
 
 # ---------------------------------------------------------------- 选片记录放在哪
 
+@functools.lru_cache(maxsize=None)
 def _volume_key(root):
     """macOS：/Volumes/<盘>/... → '<盘名> <卷 UUID 前 8 位>/...'。
     SD 卡大多都叫 Untitled，加 UUID 才不会把两张卡的记录混在一起（相机里格式化后 UUID 会变）。"""
@@ -93,6 +95,7 @@ def _volume_key(root):
     return root.lstrip(os.sep)
 
 
+@functools.lru_cache(maxsize=None)
 def state_dir(root, kind):
     """kind = WORK（照片）或 VWORK（视频）。Windows/Linux：<根目录>/<kind>（和以前一样）；
     macOS：~/Pictures/选片台/状态/<盘名 UUID>/<路径>/<kind>，从不写归档盘或 SD 卡。"""
@@ -123,12 +126,23 @@ def ensure_state(root, kind):
     return st
 
 
+@functools.lru_cache(maxsize=None)
+def _legacy_cache_names(root, kind):
+    """盘上旧缓存目录的文件名（只列一次：NTFS 在 Mac 上逐个 stat 很慢，而且它不会变）。"""
+    try:
+        return frozenset(os.listdir(os.path.join(legacy_dir(root, kind), 'cache')))
+    except OSError:
+        return frozenset()
+
+
 def cache_file(root, kind, name):
     """先找本机记录目录里的缓存，没有再找盘上的旧缓存。"""
-    for d in (state_dir(root, kind), legacy_dir(root, kind)):
-        p = os.path.join(d, 'cache', name)
-        if os.path.isfile(p):
-            return p
+    p = os.path.join(state_dir(root, kind), 'cache', name)
+    if os.path.isfile(p):
+        return p
+    leg = legacy_dir(root, kind)
+    if os.path.normcase(leg) != os.path.normcase(state_dir(root, kind)) and name in _legacy_cache_names(root, kind):
+        return os.path.join(leg, 'cache', name)
     return None
 
 # 分组阈值（dHash 64 位海明距离）
