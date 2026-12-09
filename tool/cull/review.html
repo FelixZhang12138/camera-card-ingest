@@ -5,24 +5,28 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>选片台</title>
 <style>
-/* 中性灰底：判断曝光时不受背景色干扰；唯一的强调色是印样上的红色油性笔圈 */
+/* 中性灰底：判断曝光时不受背景色干扰；强调色只有印样上的红色油性笔圈和精选的金色星 */
 :root{
   --surround:#2b2b2b; --panel:#232323; --line:#3a3a3a; --text:#e8e6e3; --dim:#9a9894;
   --pencil:#e2442f; --portrait:#e2442f; --landscape:#3fa7a0; --still:#d4a23a; --none:#c9c6c0;
-  --focus:#f2f0ec;
-  font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,sans-serif;
+  --gold:#f2c14e; --keep:#7cb87a; --focus:#f2f0ec;
+  font-family:-apple-system,"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;
   font-variant-numeric:tabular-nums;
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--surround);color:var(--text);font-size:14px;line-height:1.5}
-button{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:4px;padding:4px 10px;cursor:pointer}
+button,select{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:4px;padding:4px 10px;cursor:pointer}
+select{background:var(--panel)}
 button:hover{border-color:var(--dim)}
 button:focus-visible,.tile:focus-visible,.date:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .app{display:grid;grid-template-columns:200px 1fr;grid-template-rows:auto 1fr;height:100vh}
-header{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
 header h1{font-size:15px;font-weight:600;margin:0}
-.tabs{display:flex;gap:4px}
-.tabs button[aria-selected=true]{background:var(--text);color:var(--surround);border-color:var(--text)}
+.seg{display:flex;gap:0}
+.seg button{border-radius:0;margin-left:-1px}
+.seg button:first-child{border-radius:4px 0 0 4px;margin-left:0}
+.seg button:last-child{border-radius:0 4px 4px 0}
+.seg button[aria-pressed=true]{background:var(--text);color:var(--surround);border-color:var(--text)}
 .stat{color:var(--dim)} .stat b{color:var(--text);font-weight:600}
 .spacer{flex:1}
 .saved{color:var(--dim);font-size:12px;min-width:5em;text-align:right}
@@ -30,7 +34,7 @@ nav.rail{overflow:auto;border-right:1px solid var(--line);background:var(--panel
 .date{display:block;width:100%;text-align:left;border:0;border-radius:0;padding:6px 14px}
 .date[aria-current=true]{background:#343434}
 .date .d{display:block}
-.date .m{display:flex;justify-content:space-between;color:var(--dim);font-size:12px}
+.date .m{display:flex;justify-content:space-between;color:var(--dim);font-size:12px;gap:6px}
 .bar{height:2px;background:var(--line);margin-top:4px}.bar i{display:block;height:100%;background:var(--dim)}
 .date.done .bar i{background:var(--text)}
 main{position:relative;overflow:hidden;display:flex;flex-direction:column;min-height:0}
@@ -38,6 +42,7 @@ main{position:relative;overflow:hidden;display:flex;flex-direction:column;min-he
 .stage img{max-width:100%;max-height:100%;object-fit:contain;display:block;box-shadow:0 0 0 1px #000}
 .stage.zoom{overflow:auto;display:block;padding:0}
 .stage.zoom img{max-width:none;max-height:none}
+.stage .bigstar{position:absolute;left:24px;top:18px;font-size:34px;color:var(--gold);text-shadow:0 0 6px #000}
 .caption{display:flex;gap:16px;align-items:baseline;padding:0 16px 6px;color:var(--dim);font-size:13px;flex-wrap:wrap}
 .caption .name{color:var(--text)}
 .flag{color:var(--still)}
@@ -47,34 +52,51 @@ main{position:relative;overflow:hidden;display:flex;flex-direction:column;min-he
 .th[aria-current=true]{outline:2px solid var(--focus);outline-offset:3px}
 .th.soft img{opacity:.45}
 .star{position:absolute;left:4px;top:2px;font-size:13px;color:#fff;text-shadow:0 0 3px #000}
+.fstar{position:absolute;left:4px;top:0;font-size:20px;color:var(--gold);text-shadow:0 0 4px #000;line-height:1.2}
 /* 油性笔圈 */
 .mark{position:absolute;inset:-5px;border:3px solid var(--c,var(--pencil));border-radius:46% 54% 50% 48%/52% 46% 54% 48%;pointer-events:none;transform:rotate(-1.5deg)}
 .mark span{position:absolute;right:-4px;bottom:-12px;background:var(--c);color:#1a1a1a;font-size:11px;font-weight:700;padding:0 5px;border-radius:2px}
 .c-人像{--c:var(--portrait)} .c-风景{--c:var(--landscape)} .c-静物{--c:var(--still)} .c-未分类{--c:var(--none)}
 .grid{flex:1;overflow:auto;padding:18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:22px 16px;align-content:start}
+.grid.big{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
 .tile{position:relative;border:0;padding:0;border-radius:0;background:none;text-align:left}
 .tile img{width:100%;aspect-ratio:3/2;object-fit:contain;background:#1f1f1f;display:block}
 .tile .n{position:absolute;right:4px;top:4px;background:rgba(0,0,0,.65);font-size:11px;padding:0 5px;border-radius:2px}
 .tile.seen:not(.picked) img{opacity:.5}
+.tile.fine img{box-shadow:0 0 0 3px var(--gold)}
+.tile .cat{position:absolute;left:0;bottom:-18px;font-size:11px;color:var(--dim)}
 .gridbar{display:flex;gap:12px;align-items:center;padding:10px 18px;border-top:1px solid var(--line);background:var(--panel)}
-.help{position:absolute;inset:0;background:rgba(20,20,20,.94);display:none;align-items:center;justify-content:center;z-index:5}
+.help{position:absolute;inset:0;background:rgba(20,20,20,.95);display:none;align-items:center;justify-content:center;z-index:5;overflow:auto}
 .help.on{display:flex}
-.help dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px;max-width:560px}
+.help .cols{display:flex;gap:40px;flex-wrap:wrap;padding:30px;max-width:1100px}
+.help h3{font-size:14px;margin:0 0 8px}
+.help dl{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin:0 0 16px}
 .help dt{text-align:right}.help dd{margin:0;color:var(--dim)}
 kbd{border:1px solid var(--dim);border-bottom-width:2px;border-radius:3px;padding:0 5px;font-family:inherit;font-size:12px;color:var(--text)}
-.empty{margin:auto;color:var(--dim);text-align:center;max-width:32em;padding:40px}
+.empty{margin:auto;color:var(--dim);text-align:center;max-width:34em;padding:40px}
 /* 视频 */
 .vgrid{flex:1;overflow:auto;padding:18px}
 .vday h2{font-size:14px;font-weight:600;margin:18px 0 10px;color:var(--dim)}
-.vday .row{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}
+.vday .row{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
 .clip{background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden}
-.clip.del{border-color:var(--pencil)} .clip.del .cover img{opacity:.35}
-.cover{position:relative;border:0;border-radius:0;padding:0;display:block;width:100%}
-.cover img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block;background:#1f1f1f}
-.cover .dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.7);padding:0 6px;border-radius:2px;font-size:12px}
-.clip .meta{padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;color:var(--dim)}
+.clip.cur{outline:2px solid var(--focus);outline-offset:2px}
+.clip.keep{border-color:var(--keep)}
+.clip.del{border-color:var(--pencil)} .clip.del .cover{opacity:.35}
+.clip.fine{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold)}
+.cover{position:relative;width:100%;aspect-ratio:16/9;background:#1f1f1f center/cover no-repeat;cursor:pointer;overflow:hidden}
+.cover video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+.cover .dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.7);padding:0 6px;border-radius:2px;font-size:12px;z-index:2}
+.cover .cam{position:absolute;left:6px;top:6px;background:rgba(0,0,0,.7);padding:0 6px;border-radius:2px;font-size:11px;z-index:2}
+.cover .fstar{z-index:2;left:auto;right:6px;top:2px}
+.cover .prog{position:absolute;left:0;bottom:0;height:3px;background:var(--gold);z-index:2;width:0}
+.clip .meta{padding:6px 10px 8px;font-size:12px;color:var(--dim)}
+.clip .meta .t{display:flex;justify-content:space-between;gap:8px}
 .clip .meta b{color:var(--text);font-weight:500}
-.clip.del .tog{border-color:var(--pencil);color:var(--pencil)}
+.clip .acts{display:flex;gap:6px;margin-top:6px}
+.clip .acts button{flex:1;padding:2px 6px;font-size:12px}
+.clip .acts button[aria-pressed=true].k{background:var(--keep);border-color:var(--keep);color:#111}
+.clip .acts button[aria-pressed=true].d{background:var(--pencil);border-color:var(--pencil);color:#111}
+.clip .acts button[aria-pressed=true].s{background:var(--gold);border-color:var(--gold);color:#111}
 .player{position:fixed;inset:0;background:rgba(0,0,0,.92);display:none;align-items:center;justify-content:center;z-index:9;flex-direction:column;gap:10px}
 .player.on{display:flex}
 .player video{max-width:92vw;max-height:82vh}
@@ -86,10 +108,12 @@ kbd{border:1px solid var(--dim);border-bottom-width:2px;border-radius:3px;paddin
 <div class="app">
   <header>
     <h1>选片台</h1>
-    <div class="tabs" role="tablist">
-      <button role="tab" id="tabP" aria-selected="true">照片</button>
-      <button role="tab" id="tabV" aria-selected="false">视频</button>
+    <div class="seg" role="group" aria-label="照片或视频">
+      <button id="tabP" aria-pressed="true">照片</button>
+      <button id="tabV" aria-pressed="false">视频</button>
     </div>
+    <div class="seg" role="group" aria-label="第几轮" id="stageSeg"></div>
+    <select id="camSel" aria-label="相机" style="display:none"></select>
     <span class="stat" id="stat"></span>
     <span class="spacer"></span>
     <button id="modeBtn" title="G">网格</button>
@@ -100,55 +124,103 @@ kbd{border:1px solid var(--dim);border-bottom-width:2px;border-radius:3px;paddin
   <main id="main"></main>
 </div>
 <div class="help" id="help" role="dialog" aria-label="快捷键">
-  <dl>
-    <dt><kbd>Enter</kbd></dt><dd>采用这一组的建议（★）并进入下一组</dd>
-    <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>组内切换</dd>
-    <dt><kbd>↓</kbd> <kbd>↑</kbd></dt><dd>下一组 / 上一组</dd>
-    <dt><kbd>空格</kbd></dt><dd>选中 / 取消当前这张（沿用上次的分类）</dd>
-    <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></dt><dd>选中并归为 人像 / 风景 / 静物 / 未分类</dd>
-    <dt><kbd>X</kbd></dt><dd>这一组一张都不要，进入下一组</dd>
-    <dt><kbd>Z</kbd></dt><dd>撤销</dd>
-    <dt><kbd>F</kbd></dt><dd>100% 查看原图（再按一次返回）</dd>
-    <dt><kbd>G</kbd></dt><dd>单组 / 整天网格 切换。网格里点一下 = 选中这一组的建议</dd>
-    <dt><kbd>Esc</kbd></dt><dd>关闭这个说明</dd>
-  </dl>
+  <div class="cols">
+    <div>
+      <h3>照片 · 初筛（挑出要保留的）</h3>
+      <dl>
+        <dt><kbd>Enter</kbd></dt><dd>采用这一组的建议（★）并进入下一组</dd>
+        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>组内切换</dd>
+        <dt><kbd>↓</kbd> <kbd>↑</kbd></dt><dd>下一组 / 上一组</dd>
+        <dt><kbd>空格</kbd></dt><dd>选中 / 取消当前这张</dd>
+        <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>选中并归为 人像 / 风景 / 静物 / 未分类</dd>
+        <dt><kbd>X</kbd></dt><dd>这一组一张都不要</dd>
+        <dt><kbd>F</kbd> / <kbd>G</kbd></dt><dd>100% 看原图 / 整天网格</dd>
+      </dl>
+      <h3>照片 · 精选（从初筛里挑要修的）</h3>
+      <dl>
+        <dt><kbd>空格</kbd> / <kbd>S</kbd></dt><dd>加上 / 去掉 ★精选</dd>
+        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>上一张 / 下一张（网格里移动）</dd>
+        <dt><kbd>↓</kbd> <kbd>↑</kbd></dt><dd>下一天 / 上一天（单张时）</dd>
+        <dt><kbd>Enter</kbd></dt><dd>网格里：打开这张细看</dd>
+        <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>改分类</dd>
+        <dt><kbd>F</kbd> / <kbd>G</kbd></dt><dd>100% 看原图 / 网格 ↔ 单张</dd>
+      </dl>
+    </div>
+    <div>
+      <h3>视频 · 粗筛（保留还是删除）</h3>
+      <dl>
+        <dt>鼠标移到视频上</dt><dd>左右移动 = 快速翻看画面；停一下 = 静音播放预览</dd>
+        <dt><kbd>空格</kbd></dt><dd>保留，跳到下一段</dd>
+        <dt><kbd>X</kbd></dt><dd>删除，跳到下一段（只是标记，不会真删）</dd>
+        <dt><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd></dt><dd>移动</dd>
+        <dt><kbd>Enter</kbd> / 点画面</dt><dd>带声音全屏播放原片</dd>
+      </dl>
+      <h3>视频 · 精筛（从保留的里挑要剪的）</h3>
+      <dl>
+        <dt><kbd>空格</kbd> / <kbd>S</kbd></dt><dd>加上 / 去掉 ★精筛，跳到下一段</dd>
+      </dl>
+      <h3>通用</h3>
+      <dl>
+        <dt><kbd>Z</kbd></dt><dd>撤销</dd>
+        <dt><kbd>?</kbd> / <kbd>Esc</kbd></dt><dd>打开 / 关闭这个说明</dd>
+      </dl>
+    </div>
+  </div>
 </div>
 <div class="player" id="player"><video id="video" controls preload="metadata"></video><button id="closeV">关闭（Esc）</button></div>
 
 <script>
 const CATS=['人像','风景','静物','未分类'];
 const $=s=>document.querySelector(s);
-let idx=null, vidx=null, byId={}, groups=[], dates=[];
-let picks={shots:{},groups:{},lastCat:'未分类'}, vpicks={clips:{}};
-let tab='photo', mode='single', gi=0, fi=0, zoom=false, undo=[];
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let idx={}, vidx={}, byId={}, groups=[], dates=[], vById={};
+let picks={shots:{},groups:{},fine:{},lastCat:'未分类'}, vpicks={clips:{},fine:{}};
+let tab='photo', pstage='cull', vstage='rough', vcam='all';
+let mode='single', gi=0, fi=0, zoom=false, undo=[], vundo=[];
+let fmode='grid', fpos=0, fgridFocus=0, vcur=null;
 
 async function load(){
-  idx=await (await fetch('/api/index')).json();
-  vidx=await (await fetch('/api/vindex')).json();
-  const p=await (await fetch('/api/picks')).json(); if(p&&p.shots) picks=Object.assign(picks,p);
-  const vp=await (await fetch('/api/vpicks')).json(); if(vp&&vp.clips) vpicks=vp;
+  const j=async u=>{try{return await (await fetch(u)).json();}catch(e){return {};}};
+  idx=await j('/api/index'); vidx=await j('/api/vindex');
+  const p=await j('/api/picks'); if(p&&p.shots) picks=Object.assign(picks,p); picks.fine=picks.fine||{};
+  const vp=await j('/api/vpicks'); if(vp&&vp.clips) vpicks=Object.assign(vpicks,vp); vpicks.fine=vpicks.fine||{};
   (idx.shots||[]).forEach(s=>byId[s.id]=s);
+  (vidx.clips||[]).forEach(c=>vById[c.id]=c);
   groups=idx.groups||[]; dates=idx.dates||[];
   const first=groups.findIndex(g=>!picks.groups[g.id]); gi=first<0?0:first;
-  if(!groups.length && vidx.clips && vidx.clips.length) tab='video';
+  // 初筛已经全部看完、也选了照片 → 直接进入精选
+  if(first<0 && Object.keys(picks.shots).length) pstage='fine';
+  if(!groups.length && (vidx.clips||[]).length) tab='video';
+  const cams=[...new Set((vidx.clips||[]).map(c=>c.cam||'其他'))].sort();
+  $('#camSel').innerHTML=`<option value="all">全部相机</option>`+cams.map(c=>`<option>${esc(c)}</option>`).join('');
   render();
 }
-let saveT=null;
-function save(){
-  $('#saved').textContent='保存中…'; clearTimeout(saveT);
-  saveT=setTimeout(async()=>{
+
+// ---------- 保存（照片、视频各自一个计时器，切换标签页也不会丢）
+const saveT={};
+function save(kind){
+  kind=kind||(tab==='photo'?'photo':'video');
+  $('#saved').textContent='保存中…'; clearTimeout(saveT[kind]);
+  saveT[kind]=setTimeout(async()=>{
     try{
-      const body=tab==='photo'?picks:vpicks, url=tab==='photo'?'/api/picks':'/api/vpicks';
+      const body=kind==='photo'?picks:vpicks, url=kind==='photo'?'/api/picks':'/api/vpicks';
       const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       $('#saved').textContent=r.ok?'已保存':'保存失败';
     }catch(e){$('#saved').textContent='保存失败：选片窗口关了？';}
   },300);
 }
 function snap(){undo.push(JSON.stringify(picks)); if(undo.length>300) undo.shift();}
-function doUndo(){ if(!undo.length) return; picks=JSON.parse(undo.pop()); save(); render(); }
+function vsnap(){vundo.push(JSON.stringify(vpicks)); if(vundo.length>300) vundo.shift();}
+function doUndo(){
+  if(tab==='photo'){ if(!undo.length) return; picks=JSON.parse(undo.pop()); save('photo'); }
+  else { if(!vundo.length) return; vpicks=JSON.parse(vundo.pop()); save('video'); }
+  render();
+}
+
+// ---------- 照片：初筛
 function pickedIn(g){return g.shots.filter(id=>picks.shots[id]);}
-function setPick(id,cat){ snap(); if(cat===null) delete picks.shots[id]; else {picks.shots[id]=cat; picks.lastCat=cat;} save(); }
-function markSeen(g){ if(!picks.groups[g.id]){picks.groups[g.id]={reviewed:true}; save();} }
+function setPick(id,cat){ snap(); if(cat===null){delete picks.shots[id]; delete picks.fine[id];} else {picks.shots[id]=cat; picks.lastCat=cat;} save('photo'); }
+function markSeen(g){ if(!picks.groups[g.id]){picks.groups[g.id]={reviewed:true}; save('photo');} }
 function curGroup(){return groups[gi];}
 function goGroup(n){ const g=curGroup(); if(g) markSeen(g); gi=Math.max(0,Math.min(groups.length-1,n)); fi=Math.max(0,curGroup().shots.indexOf(curGroup().suggest)); zoom=false; render(); }
 function dateStats(d){
@@ -157,47 +229,83 @@ function dateStats(d){
 }
 function fmtTime(iso){return iso?iso.slice(11,19):'';}
 function markHTML(id){const c=picks.shots[id]; return c?`<i class="mark c-${c}"><span>${c}</span></i>`:'';}
+function fstarHTML(id){return picks.fine[id]?'<span class="fstar" aria-label="精选">★</span>':'';}
 
+// ---------- 照片：精选（只看初筛选中的）
+function fineList(){
+  return Object.keys(picks.shots).filter(id=>byId[id]).sort((a,b)=>{const x=byId[a],y=byId[b];
+    return (x.date+x.time+x.name)<(y.date+y.time+y.name)?-1:1;});
+}
+let F=[];
+function fineDays(){const m=new Map(); F.forEach((id,i)=>{const d=byId[id].date; if(!m.has(d)) m.set(d,[]); m.get(d).push(i);}); return m;}
+function curFineDay(){return F.length?byId[F[fpos]].date:'';}
+function toggleFine(id){ snap(); if(picks.fine[id]) delete picks.fine[id]; else picks.fine[id]=true; save('photo'); }
+
+// ---------- 左栏、统计
 function renderRail(){
   if(tab==='video'){
-    const days=[...new Set((vidx.clips||[]).map(c=>c.date))].sort();
-    $('#rail').innerHTML=days.map(d=>{const cs=vidx.clips.filter(c=>c.date===d); const del=cs.filter(c=>vpicks.clips[c.id]==='delete').length;
-      return `<button class="date" data-vd="${d}"><span class="d">${d}</span><span class="m"><span>${cs.length} 段</span><span>${del?('删 '+del):''}</span></span></button>`}).join('');
+    const cs=visibleClips(); const days=[...new Set(cs.map(c=>c.date))].sort();
+    $('#rail').innerHTML=days.map(d=>{const dc=cs.filter(c=>c.date===d);
+      const right=vstage==='rough'
+        ? (()=>{const done=dc.filter(c=>vpicks.clips[c.id]).length; return done===dc.length?'✓':(done+'/'+dc.length);})()
+        : (()=>{const s=dc.filter(c=>vpicks.fine[c.id]).length; return s?('★ '+s):'';})();
+      return `<button class="date" data-vd="${d}"><span class="d">${d}</span><span class="m"><span>${dc.length} 段</span><span>${right}</span></span></button>`}).join('');
     return;
   }
-  const cur=curGroup()?curGroup().date:'';
-  $('#rail').innerHTML=dates.map(d=>{const s=dateStats(d);
-    return `<button class="date ${s.seen===s.total?'done':''}" data-d="${d.date}" aria-current="${d.date===cur}">
-      <span class="d">${d.date}</span>
-      <span class="m"><span>${d.shots} 张 / ${s.total} 组</span><span>${s.picked?('选 '+s.picked):''}</span></span>
-      <span class="bar"><i style="width:${s.total?100*s.seen/s.total:0}%"></i></span></button>`}).join('');
+  if(pstage==='fine'){
+    const days=fineDays(), cur=curFineDay();
+    $('#rail').innerHTML=[...days].map(([d,is])=>{const s=is.filter(i=>picks.fine[F[i]]).length;
+      return `<button class="date" data-fd="${d}" aria-current="${d===cur}"><span class="d">${d}</span>
+        <span class="m"><span>初筛 ${is.length} 张</span><span>${s?('★ '+s):''}</span></span></button>`}).join('');
+  }else{
+    const cur=curGroup()?curGroup().date:'';
+    $('#rail').innerHTML=dates.map(d=>{const s=dateStats(d);
+      return `<button class="date ${s.seen===s.total?'done':''}" data-d="${d.date}" aria-current="${d.date===cur}">
+        <span class="d">${d.date}</span>
+        <span class="m"><span>${d.shots} 张 / ${s.total} 组</span><span>${s.picked?('选 '+s.picked):''}</span></span>
+        <span class="bar"><i style="width:${s.total?100*s.seen/s.total:0}%"></i></span></button>`}).join('');
+  }
   const el=$('#rail [aria-current=true]'); if(el) el.scrollIntoView({block:'nearest'});
 }
-function renderStat(){
-  if(tab==='video'){const cs=vidx.clips||[]; const del=cs.filter(c=>vpicks.clips[c.id]==='delete');
-    $('#stat').innerHTML=`<b>${cs.length}</b> 段视频 · 标记删除 <b>${del.length}</b>（${gb(del.reduce((a,c)=>a+c.size,0))}）`; return;}
-  const seen=groups.filter(g=>picks.groups[g.id]).length, n=Object.keys(picks.shots).length;
-  $('#stat').innerHTML=`已看 <b>${seen}</b> / ${groups.length} 组　已选 <b>${n}</b> 张`;
-}
 function gb(b){return (b/1073741824).toFixed(1)+' GB';}
+function renderStat(){
+  if(tab==='video'){
+    const cs=visibleClips(), all=allCamClips();
+    if(vstage==='rough'){
+      const done=all.filter(c=>vpicks.clips[c.id]).length, k=all.filter(c=>vpicks.clips[c.id]==='keep').length, del=all.filter(c=>vpicks.clips[c.id]==='delete');
+      $('#stat').innerHTML=`已定 <b>${done}</b> / ${all.length} 段　保留 <b>${k}</b>　删除 <b>${del.length}</b>（${gb(del.reduce((a,c)=>a+c.size,0))}）`;
+    }else{
+      const s=cs.filter(c=>vpicks.fine[c.id]);
+      $('#stat').innerHTML=`保留的 <b>${cs.length}</b> 段里　★精筛 <b>${s.length}</b> 段（${gb(s.reduce((a,c)=>a+c.size,0))}）`;
+    }
+    return;
+  }
+  if(pstage==='fine'){
+    const n=F.filter(id=>picks.fine[id]).length;
+    $('#stat').innerHTML=`初筛 <b>${F.length}</b> 张　★精选 <b>${n}</b> 张`;
+  }else{
+    const seen=groups.filter(g=>picks.groups[g.id]).length, n=Object.keys(picks.shots).length;
+    $('#stat').innerHTML=`已看 <b>${seen}</b> / ${groups.length} 组　已选 <b>${n}</b> 张`;
+  }
+}
 
+// ---------- 照片：初筛视图
 function renderSingle(){
-  const g=curGroup(); if(!g){$('#main').innerHTML='<p class="empty">还没有照片。先运行 1-扫描照片.bat。</p>';return;}
+  const g=curGroup(); if(!g){$('#main').innerHTML='<p class="empty">还没有照片。先扫描照片。</p>';return;}
   const id=g.shots[fi], s=byId[id];
   const flags=[...(s.flags||[]), ...(s.blurry?['可能糊']:[])];
   $('#main').innerHTML=`
-    <div class="stage ${zoom?'zoom':''}" id="stage"><img alt="${s.name}" src="${zoom?'/orig/'+id:'/cache/'+id+'_l.jpg'}"></div>
-    <div class="caption"><span class="name">${s.name}${s.raw?'（含 RAW）':''}</span><span>${fmtTime(s.time)}</span>
+    <div class="stage ${zoom?'zoom':''}"><img alt="${esc(s.name)}" src="${zoom?'/orig/'+id:'/cache/'+id+'_l.jpg'}"></div>
+    <div class="caption"><span class="name">${esc(s.name)}${s.raw?'（含 RAW）':''}</span><span>${fmtTime(s.time)}</span>
       <span>组 ${gi+1}/${groups.length} · 第 ${fi+1}/${g.shots.length} 张</span>
       ${g.shots.length>1?`<span>清晰度 ${Math.round((s.sharp_rel||1)*100)}%</span>`:''}
       ${id===g.suggest&&g.shots.length>1?'<span>★ 建议</span>':''}
       ${flags.map(f=>`<span class="flag">${f}</span>`).join('')}
       ${picks.shots[id]?`<span style="color:var(--pencil)">已选：${picks.shots[id]}</span>`:''}</div>
     <div class="strip" id="strip">${g.shots.map((x,i)=>{const t=byId[x];
-      return `<button class="th ${t.blurry?'soft':''}" data-i="${i}" aria-current="${i===fi}" aria-label="${t.name}">
+      return `<button class="th ${t.blurry?'soft':''}" data-i="${i}" aria-current="${i===fi}" aria-label="${esc(t.name)}">
         <img src="/cache/${x}_s.jpg" alt="">${x===g.suggest&&g.shots.length>1?'<span class="star">★</span>':''}${markHTML(x)}</button>`}).join('')}</div>`;
   const a=$('#strip [aria-current=true]'); if(a) a.scrollIntoView({block:'nearest',inline:'nearest'});
-  // 预加载下一组大图
   const n=groups[gi+1]; if(n) n.shots.slice(0,4).forEach(x=>{const im=new Image(); im.src='/cache/'+x+'_l.jpg';});
 }
 let gridFocus=0;
@@ -207,72 +315,233 @@ function renderGrid(){
   $('#main').innerHTML=`<div class="grid" id="grid">${day.map(([x,i],k)=>{
       const show=pickedIn(x)[0]||x.suggest;
       return `<button class="tile ${picks.groups[x.id]?'seen':''} ${pickedIn(x).length?'picked':''}" data-g="${i}" data-k="${k}" title="点一下选中建议；双击打开这一组">
-        <img loading="lazy" src="/cache/${show}_s.jpg" alt="${byId[show].name}">${x.shots.length>1?`<span class="n">${x.shots.length} 张</span>`:''}${markHTML(show)}</button>`}).join('')}</div>
+        <img loading="lazy" src="/cache/${show}_s.jpg" alt="${esc(byId[show].name)}">${x.shots.length>1?`<span class="n">${x.shots.length} 张</span>`:''}${markHTML(show)}</button>`}).join('')}</div>
     <div class="gridbar"><span>${g.date}：点一下 = 选中这一组的建议（分类：${picks.lastCat}，按 1–4 改）；双击 = 打开这一组细看</span><span class="spacer"></span>
       <button id="dayDone">这一天看完了，下一天</button></div>`;
   gridFocus=Math.min(gridFocus,day.length-1);
   const t=document.querySelectorAll('.tile')[gridFocus]; if(t) t.focus({preventScroll:false});
 }
-function renderVideo(){
-  const cs=vidx.clips||[];
-  if(!cs.length){$('#main').innerHTML='<p class="empty">还没有扫描视频。先运行 3-扫描视频.bat。</p>';return;}
-  const days=[...new Set(cs.map(c=>c.date))].sort();
-  $('#main').innerHTML=`<div class="vgrid" id="vgrid">${days.map(d=>`<section class="vday" id="vd-${d}"><h2>${d}</h2><div class="row">${
-    cs.filter(c=>c.date===d).map(c=>{const del=vpicks.clips[c.id]==='delete';
-      return `<div class="clip ${del?'del':''}"><button class="cover" data-play="${c.id}" aria-label="播放 ${c.name}"><img loading="lazy" src="/vcache/${c.id}.jpg" alt=""><span class="dur">${dur(c.duration)}</span></button>
-      <div class="meta"><span><b>${c.name}</b> ${c.vh?c.vh+'p':''}${c.fps?' '+Math.round(c.fps):''} · ${gb(c.size)}</span>
-      <button class="tog" data-tog="${c.id}">${del?'已标删除':'保留'}</button></div></div>`}).join('')}</div></section>`).join('')}</div>`;
+
+// ---------- 照片：精选视图
+function renderFineSingle(){
+  if(!F.length){$('#main').innerHTML='<p class="empty">初筛还没有选中照片。先在「初筛」里挑出要保留的。</p>';return;}
+  fpos=Math.max(0,Math.min(F.length-1,fpos));
+  const id=F[fpos], s=byId[id], d=s.date, dayIdx=fineDays().get(d);
+  $('#main').innerHTML=`
+    <div class="stage ${zoom?'zoom':''}"><img alt="${esc(s.name)}" src="${zoom?'/orig/'+id:'/cache/'+id+'_l.jpg'}">${picks.fine[id]&&!zoom?'<span class="bigstar">★</span>':''}</div>
+    <div class="caption"><span class="name">${esc(s.name)}${s.raw?'（含 RAW）':''}</span><span>${d} ${fmtTime(s.time)}</span>
+      <span>第 ${fpos+1}/${F.length} 张</span><span>分类：${picks.shots[id]}</span>
+      ${picks.fine[id]?'<span style="color:var(--gold)">★ 精选（要修）</span>':'<span>空格 = 加入精选</span>'}</div>
+    <div class="strip" id="strip">${dayIdx.map(i=>{const x=F[i];
+      return `<button class="th" data-fi="${i}" aria-current="${i===fpos}" aria-label="${esc(byId[x].name)}">
+        <img src="/cache/${x}_s.jpg" alt="">${fstarHTML(x)}</button>`}).join('')}</div>`;
+  const a=$('#strip [aria-current=true]'); if(a) a.scrollIntoView({block:'nearest',inline:'nearest'});
+  [F[fpos+1],F[fpos+2]].forEach(x=>{if(x){const im=new Image(); im.src='/cache/'+x+'_l.jpg';}});
 }
-function dur(s){s=Math.round(s||0);const m=Math.floor(s/60);return m+':'+String(s%60).padStart(2,'0');}
-function render(){
-  $('#tabP').setAttribute('aria-selected',tab==='photo'); $('#tabV').setAttribute('aria-selected',tab==='video');
-  $('#modeBtn').style.display=tab==='photo'?'':'none';
-  $('#modeBtn').textContent=mode==='single'?'整天网格':'单组细看';
-  renderRail(); renderStat();
-  if(tab==='video') renderVideo(); else if(mode==='grid') renderGrid(); else renderSingle();
+function renderFineGrid(){
+  if(!F.length){renderFineSingle();return;}
+  const d=curFineDay(), dayIdx=fineDays().get(d);
+  $('#main').innerHTML=`<div class="grid big" id="grid">${dayIdx.map((i,k)=>{const x=F[i];
+      return `<button class="tile ${picks.fine[x]?'fine':''}" data-fi="${i}" data-k="${k}" title="点一下 = 加入/去掉精选；双击 = 打开细看">
+        <img loading="lazy" src="/cache/${x}_s.jpg" alt="${esc(byId[x].name)}">${fstarHTML(x)}<span class="cat">${picks.shots[x]}</span></button>`}).join('')}</div>
+    <div class="gridbar"><span>${d}：初筛选中的 ${dayIdx.length} 张。点一下 = ★精选（要修的）；双击 = 细看</span><span class="spacer"></span>
+      <button id="fineDayDone">下一天</button></div>`;
+  fgridFocus=Math.max(0,Math.min(fgridFocus,dayIdx.length-1));
+  const t=document.querySelectorAll('.tile')[fgridFocus]; if(t) t.focus({preventScroll:false});
+}
+function fineGoDay(delta){
+  const ds=[...fineDays().keys()], i=ds.indexOf(curFineDay()), n=ds[i+delta];
+  if(n!==undefined){fpos=fineDays().get(n)[0]; fgridFocus=0; zoom=false; render();}
 }
 
+// ---------- 视频
+function allCamClips(){return (vidx.clips||[]).filter(c=>vcam==='all'||(c.cam||'其他')===vcam);}
+function visibleClips(){const cs=allCamClips(); return vstage==='fine'?cs.filter(c=>vpicks.clips[c.id]==='keep'):cs;}
+function dur(s){s=Math.round(s||0);const m=Math.floor(s/60);return m+':'+String(s%60).padStart(2,'0');}
+function clipHTML(c){
+  const st=vpicks.clips[c.id], f=vpicks.fine[c.id];
+  const cls=[st==='keep'&&vstage==='rough'?'keep':'', st==='delete'?'del':'', f&&vstage==='fine'?'fine':'', c.id===vcur?'cur':''].join(' ');
+  const acts=vstage==='rough'
+    ? `<button class="k" data-keep="${c.id}" aria-pressed="${st==='keep'}">保留</button><button class="d" data-del="${c.id}" aria-pressed="${st==='delete'}">删除</button>`
+    : `<button class="s" data-fine="${c.id}" aria-pressed="${!!f}">${f?'★ 精筛':'☆ 精筛'}</button>`;
+  return `<div class="clip ${cls}" data-id="${c.id}">
+    <div class="cover" data-play="${c.id}" style="background-image:url('/vcache/${c.id}.jpg')" title="鼠标左右移动快速翻看，停一下自动预览；点一下带声音播放">
+      <span class="cam">${esc(c.cam||'其他')}</span>${f&&vstage==='fine'?'<span class="fstar">★</span>':''}<span class="dur">${dur(c.duration)}</span><i class="prog"></i></div>
+    <div class="meta"><div class="t"><span><b>${esc(c.name)}</b></span><span>${c.vh?c.vh+'p':''}${c.fps?' '+Math.round(c.fps):''} · ${gb(c.size)}</span></div>
+      <div class="acts">${acts}</div></div></div>`;
+}
+function renderVideo(){
+  stopPreview();
+  const cs=visibleClips();
+  if(!(vidx.clips||[]).length){$('#main').innerHTML='<p class="empty">还没有扫描视频。</p>';return;}
+  if(!cs.length){$('#main').innerHTML=`<p class="empty">${vstage==='fine'?'粗筛还没有标记「保留」的视频。先在「粗筛」里按空格保留。':'这个相机没有视频。'}</p>`;return;}
+  const days=[...new Set(cs.map(c=>c.date))].sort();
+  $('#main').innerHTML=`<div class="vgrid" id="vgrid">${days.map(d=>`<section class="vday" id="vd-${d}"><h2>${d}</h2><div class="row">${
+    cs.filter(c=>c.date===d).map(clipHTML).join('')}</div></section>`).join('')}</div>`;
+  if(!vcur||!cs.find(c=>c.id===vcur)){const u=cs.find(c=>vstage==='rough'?!vpicks.clips[c.id]:true); vcur=(u||cs[0]).id;}
+  markCur(false);
+}
+function refreshClip(id){
+  const el=document.querySelector(`.clip[data-id="${id}"]`); if(!el) return;
+  const t=document.createElement('div'); t.innerHTML=clipHTML(vById[id]); const n=t.firstElementChild;
+  if(preview&&preview.id===id) stopPreview();
+  el.replaceWith(n); renderStat(); renderRail();
+}
+function markCur(scroll=true){
+  document.querySelectorAll('.clip.cur').forEach(e=>e.classList.remove('cur'));
+  const el=document.querySelector(`.clip[data-id="${vcur}"]`); if(!el) return;
+  el.classList.add('cur'); if(scroll) el.scrollIntoView({block:'nearest'});
+}
+function vmove(delta){
+  const els=[...document.querySelectorAll('.clip')]; if(!els.length) return;
+  let i=els.findIndex(e=>e.dataset.id===vcur); i=Math.max(0,Math.min(els.length-1,(i<0?0:i)+delta));
+  vcur=els[i].dataset.id; markCur(); startPreview(els[i].querySelector('.cover'),0.3);
+}
+function vcols(){const r=document.querySelector('.vday .row'), c=document.querySelector('.clip'); return r&&c?Math.max(1,Math.round(r.clientWidth/(c.offsetWidth+16))):1;}
+function setRough(id,val,advance){
+  vsnap(); vpicks.clips[id]=vpicks.clips[id]===val?undefined:val; if(!vpicks.clips[id]) delete vpicks.clips[id];
+  if(vpicks.clips[id]!=='keep') delete vpicks.fine[id];
+  save('video'); refreshClip(id); markCur(false); if(advance) vmove(1);
+}
+function setFineV(id,advance){
+  vsnap(); if(vpicks.fine[id]) delete vpicks.fine[id]; else vpicks.fine[id]=true;
+  save('video'); refreshClip(id); markCur(false); if(advance) vmove(1);
+}
+
+// 悬停预览：先用预览帧（瞬间），停下来再播放代理视频（Sony S03 / 大疆 LRF，没有就用原片）
+let preview=null, hoverT=null;
+function scrub(cover,frac){
+  const c=vById[cover.dataset.play]; if(!c||!c.sprite) return;
+  const n=c.sprite, k=Math.min(n-1,Math.max(0,Math.floor(frac*n)));
+  cover.style.backgroundImage=`url('/vcache/${c.id}_sp.jpg')`;
+  cover.style.backgroundSize=`${n*100}% 100%`;
+  cover.style.backgroundPosition=`${n>1?k/(n-1)*100:0}% 0`;
+}
+function resetCover(cover){
+  if(!cover) return; cover.style.backgroundImage=`url('/vcache/${cover.dataset.play}.jpg')`;
+  cover.style.backgroundSize=''; cover.style.backgroundPosition='';
+}
+function startPreview(cover,frac){
+  if(!cover) return;
+  if(preview&&preview.cover===cover) return;
+  stopPreview();
+  const c=vById[cover.dataset.play]; if(!c) return;
+  const v=document.createElement('video'); v.muted=true; v.playsInline=true; v.preload='auto'; v.loop=true;
+  v.src='/vprev/'+c.id;
+  v.addEventListener('loadedmetadata',()=>{try{v.currentTime=(frac||0)*(v.duration||0);}catch(e){} v.play().catch(()=>{});});
+  const prog=cover.querySelector('.prog');
+  v.addEventListener('timeupdate',()=>{if(prog&&v.duration) prog.style.width=(100*v.currentTime/v.duration)+'%';});
+  cover.appendChild(v); preview={cover,video:v,id:c.id,lastSeek:0};
+}
+function stopPreview(){
+  if(!preview) return;
+  const {cover,video}=preview; video.pause(); video.removeAttribute('src'); video.load(); video.remove();
+  const prog=cover.querySelector('.prog'); if(prog) prog.style.width='0';
+  resetCover(cover); preview=null;
+}
+document.addEventListener('mousemove',e=>{
+  if(tab!=='video') return;
+  const cover=e.target.closest&&e.target.closest('.cover'); if(!cover) return;
+  const r=cover.getBoundingClientRect(), frac=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));
+  const id=cover.dataset.play;
+  if(vcur!==id){vcur=id; markCur(false);}
+  if(preview&&preview.cover===cover){
+    const v=preview.video, now=Date.now();
+    if(v.duration&&now-preview.lastSeek>200){preview.lastSeek=now; try{v.currentTime=frac*v.duration;}catch(err){}}
+    return;
+  }
+  scrub(cover,frac);
+  clearTimeout(hoverT); hoverT=setTimeout(()=>startPreview(cover,frac),450);
+});
+document.addEventListener('mouseout',e=>{
+  const cover=e.target.closest&&e.target.closest('.cover'); if(!cover) return;
+  if(e.relatedTarget&&cover.contains(e.relatedTarget)) return;
+  clearTimeout(hoverT);
+  if(preview&&preview.cover===cover) stopPreview(); else resetCover(cover);
+});
+
+// ---------- 总渲染
+function renderHeader(){
+  $('#tabP').setAttribute('aria-pressed',tab==='photo'); $('#tabV').setAttribute('aria-pressed',tab==='video');
+  const st=tab==='photo'?[['cull','初筛'],['fine','精选']]:[['rough','粗筛'],['fine','精筛']];
+  const cur=tab==='photo'?pstage:vstage;
+  $('#stageSeg').innerHTML=st.map(([k,l])=>`<button data-stage="${k}" aria-pressed="${k===cur}">${l}</button>`).join('');
+  $('#camSel').style.display=tab==='video'&&$('#camSel').options.length>2?'':'none';
+  $('#modeBtn').style.display=tab==='photo'?'':'none';
+  const m=pstage==='fine'?fmode:mode;
+  $('#modeBtn').textContent=m==='single'?'整天网格':'单张细看';
+}
+function render(){
+  if(tab==='photo'&&pstage==='fine') F=fineList();
+  renderHeader(); renderRail(); renderStat();
+  if(tab==='video') renderVideo();
+  else if(pstage==='fine') (fmode==='grid'?renderFineGrid():renderFineSingle());
+  else if(mode==='grid') renderGrid(); else renderSingle();
+}
+
+// ---------- 点击
+let clickT=null;
 document.addEventListener('click',e=>{
+  const cover=e.target.closest('.cover');
+  if(cover&&tab==='video'){openPlayer(cover.dataset.play); return;}
   const t=e.target.closest('button'); if(!t) return;
-  if(t.id==='tabP'){tab='photo';render();}
+  if(t.id==='tabP'){stopPreview(); tab='photo';render();}
   else if(t.id==='tabV'){tab='video';render();}
-  else if(t.id==='modeBtn'){mode=mode==='single'?'grid':'single';render();}
+  else if(t.dataset.stage){ if(tab==='photo'){pstage=t.dataset.stage; zoom=false;} else {vstage=t.dataset.stage; vcur=null;} render(); }
+  else if(t.id==='modeBtn'){ if(pstage==='fine') fmode=fmode==='single'?'grid':'single'; else mode=mode==='single'?'grid':'single'; zoom=false; render();}
   else if(t.id==='helpBtn'){$('#help').classList.toggle('on');}
   else if(t.dataset.d){const k=groups.findIndex(g=>g.date===t.dataset.d&&!picks.groups[g.id]); goGroup(k>=0?k:groups.findIndex(g=>g.date===t.dataset.d)); gridFocus=0;}
+  else if(t.dataset.fd){fpos=fineDays().get(t.dataset.fd)[0]; fgridFocus=0; zoom=false; render();}
   else if(t.dataset.vd){const s=document.getElementById('vd-'+t.dataset.vd); if(s) s.scrollIntoView();}
   else if(t.dataset.i!==undefined){fi=+t.dataset.i;zoom=false;renderSingle();}
+  else if(t.dataset.fi!==undefined&&t.classList.contains('th')){fpos=+t.dataset.fi; zoom=false; renderFineSingle(); renderRail();}
+  else if(t.dataset.fi!==undefined){ clearTimeout(clickT); if(e.detail>1) return; const i=+t.dataset.fi, k=+t.dataset.k;
+    clickT=setTimeout(()=>{fgridFocus=k; fpos=i; toggleFine(F[i]); render();},230); }
   else if(t.dataset.g!==undefined){ clearTimeout(clickT); if(e.detail>1) return; const gg=+t.dataset.g, kk=+t.dataset.k; clickT=setTimeout(()=>{gridFocus=kk; gridToggle(gg);},230);}
   else if(t.id==='dayDone'){dayDone();}
-  else if(t.dataset.tog){const id=t.dataset.tog; vpicks.clips[id]=vpicks.clips[id]==='delete'?'keep':'delete'; save(); renderVideo(); renderStat(); renderRail();}
-  else if(t.dataset.play){const v=$('#video'); v.src='/video/'+t.dataset.play; $('#player').classList.add('on'); v.play().catch(()=>{});}
+  else if(t.id==='fineDayDone'){fineGoDay(1);}
+  else if(t.dataset.keep){vcur=t.dataset.keep; setRough(t.dataset.keep,'keep',false);}
+  else if(t.dataset.del){vcur=t.dataset.del; setRough(t.dataset.del,'delete',false);}
+  else if(t.dataset.fine){vcur=t.dataset.fine; setFineV(t.dataset.fine,false);}
   else if(t.id==='closeV'){closePlayer();}
 });
-let clickT=null;
-document.addEventListener('dblclick',e=>{const t=e.target.closest('.tile'); if(t){clearTimeout(clickT);gi=+t.dataset.g; fi=Math.max(0,curGroup().shots.indexOf(curGroup().suggest)); mode='single'; render();}});
+$('#camSel').addEventListener('change',e=>{vcam=e.target.value; vcur=null; render(); e.target.blur();});
+document.addEventListener('dblclick',e=>{
+  const t=e.target.closest('.tile'); if(!t) return; clearTimeout(clickT);
+  if(t.dataset.fi!==undefined){fpos=+t.dataset.fi; fmode='single'; render(); return;}
+  gi=+t.dataset.g; fi=Math.max(0,curGroup().shots.indexOf(curGroup().suggest)); mode='single'; render();
+});
+function openPlayer(id){stopPreview(); const v=$('#video'); v.src='/video/'+id; $('#player').classList.add('on'); v.play().catch(()=>{});}
 function closePlayer(){const v=$('#video'); v.pause(); v.removeAttribute('src'); v.load(); $('#player').classList.remove('on');}
 function gridToggle(i){
   const g=groups[i], have=pickedIn(g);
   snap();
-  if(have.length) have.forEach(id=>delete picks.shots[id]); else picks.shots[g.suggest]=picks.lastCat;
-  picks.groups[g.id]={reviewed:true}; save(); gi=i; render();
+  if(have.length) have.forEach(id=>{delete picks.shots[id]; delete picks.fine[id];}); else picks.shots[g.suggest]=picks.lastCat;
+  picks.groups[g.id]={reviewed:true}; save('photo'); gi=i; render();
 }
 function dayDone(){
   const d=curGroup().date; snap();
-  groups.forEach(g=>{if(g.date===d) picks.groups[g.id]={reviewed:true};}); save();
+  groups.forEach(g=>{if(g.date===d) picks.groups[g.id]={reviewed:true};}); save('photo');
   const nxt=groups.findIndex(g=>g.date>d); if(nxt>=0){gi=nxt; gridFocus=0;} render();
 }
+
+// ---------- 键盘
 document.addEventListener('keydown',e=>{
   if(e.ctrlKey||e.metaKey||e.altKey) return;
+  if(e.target&&e.target.tagName==='SELECT') return;
   const k=e.key;
-  if(k==='Escape'){ $('#help').classList.remove('on'); if($('#player').classList.contains('on')) closePlayer(); else if(zoom){zoom=false;renderSingle();} return;}
+  if(k==='Escape'){ $('#help').classList.remove('on'); if($('#player').classList.contains('on')) closePlayer(); else if(zoom){zoom=false;render();} return;}
   if(k==='?'){ $('#help').classList.toggle('on'); return;}
-  if(tab!=='photo'||!groups.length) return;
-  if(k==='g'||k==='G'){ if(mode==='single'){gridFocus=Math.max(0,groups.filter(g=>g.date===curGroup().date).indexOf(curGroup()));} mode=mode==='single'?'grid':'single'; render(); e.preventDefault(); return;}
+  if($('#player').classList.contains('on')) return;
   if(k==='z'||k==='Z'){ doUndo(); e.preventDefault(); return;}
+  if(tab==='video') return videoKey(e,k);
+  if(pstage==='fine') return fineKey(e,k);
+  if(!groups.length) return;
+  if(k==='g'||k==='G'){ if(mode==='single'){gridFocus=Math.max(0,groups.filter(g=>g.date===curGroup().date).indexOf(curGroup()));} mode=mode==='single'?'grid':'single'; render(); e.preventDefault(); return;}
   if(['1','2','3','4'].includes(k)){
     const cat=CATS[+k-1];
     if(mode==='single'){ setPick(curGroup().shots[fi],cat); renderSingle(); renderRail(); renderStat(); }
-    else { picks.lastCat=cat; const g=curGroup(); const ids=pickedIn(g); if(ids.length){snap(); ids.forEach(id=>picks.shots[id]=cat);} save(); render(); }
+    else { picks.lastCat=cat; const g=curGroup(); const ids=pickedIn(g); if(ids.length){snap(); ids.forEach(id=>picks.shots[id]=cat);} save('photo'); render(); }
     e.preventDefault(); return;
   }
   if(mode==='grid'){
@@ -291,12 +560,53 @@ document.addEventListener('keydown',e=>{
   else if(k==='ArrowUp'){goGroup(gi-1);}
   else if(k==='Enter'){ if(!pickedIn(g).length) setPick(g.suggest,picks.lastCat); goGroup(gi+1);}
   else if(k===' '){const id=g.shots[fi]; setPick(id,picks.shots[id]?null:picks.lastCat); renderSingle(); renderRail(); renderStat();}
-  else if(k==='x'||k==='X'){ if(pickedIn(g).length){snap(); pickedIn(g).forEach(id=>delete picks.shots[id]); save();} goGroup(gi+1);}
+  else if(k==='x'||k==='X'){ if(pickedIn(g).length){snap(); pickedIn(g).forEach(id=>{delete picks.shots[id]; delete picks.fine[id];}); save('photo');} goGroup(gi+1);}
   else if(k==='f'||k==='F'){zoom=!zoom; renderSingle();}
   else return;
   e.preventDefault();
 });
-load().catch(e=>{$('#main').innerHTML=`<p class="empty">读取失败：${e.message}。确认选片窗口（黑色命令行）还开着。</p>`;});
+function fineKey(e,k){
+  if(!F.length) return;
+  if(k==='g'||k==='G'){fmode=fmode==='single'?'grid':'single'; zoom=false; render(); e.preventDefault(); return;}
+  if(['1','2','3','4'].includes(k)){snap(); picks.shots[F[fpos]]=CATS[+k-1]; save('photo'); render(); e.preventDefault(); return;}
+  if(fmode==='grid'){
+    const tiles=[...document.querySelectorAll('.tile')]; if(!tiles.length) return;
+    const cols=Math.max(1,Math.round($('#grid').clientWidth/(tiles[0].offsetWidth+16)));
+    const mv={ArrowRight:1,ArrowLeft:-1,ArrowDown:cols,ArrowUp:-cols}[k];
+    if(mv){
+      const nf=fgridFocus+mv;
+      if(nf>=tiles.length&&k==='ArrowRight'){fineGoDay(1);}
+      else if(nf<0&&k==='ArrowLeft'){fineGoDay(-1);}
+      else {fgridFocus=Math.max(0,Math.min(tiles.length-1,nf)); fpos=+tiles[fgridFocus].dataset.fi; tiles[fgridFocus].focus();}
+      e.preventDefault(); return;
+    }
+    if(k===' '||k==='s'||k==='S'){fpos=+tiles[fgridFocus].dataset.fi; toggleFine(F[fpos]); render(); e.preventDefault(); return;}
+    if(k==='Enter'){fpos=+tiles[fgridFocus].dataset.fi; fmode='single'; render(); e.preventDefault(); return;}
+    return;
+  }
+  if(k==='ArrowRight'){fpos=Math.min(F.length-1,fpos+1); zoom=false; render();}
+  else if(k==='ArrowLeft'){fpos=Math.max(0,fpos-1); zoom=false; render();}
+  else if(k==='ArrowDown'){fineGoDay(1);}
+  else if(k==='ArrowUp'){fineGoDay(-1);}
+  else if(k===' '||k==='s'||k==='S'){toggleFine(F[fpos]); renderFineSingle(); renderRail(); renderStat();}
+  else if(k==='Enter'){fpos=Math.min(F.length-1,fpos+1); zoom=false; render();}
+  else if(k==='f'||k==='F'){zoom=!zoom; renderFineSingle();}
+  else return;
+  e.preventDefault();
+}
+function videoKey(e,k){
+  if(!document.querySelector('.clip')) return;
+  const mv={ArrowRight:1,ArrowLeft:-1,ArrowDown:vcols(),ArrowUp:-vcols()}[k];
+  if(mv){vmove(mv); e.preventDefault(); return;}
+  if(!vcur) return;
+  if(k==='Enter'){openPlayer(vcur);}
+  else if(vstage==='rough'&&k===' '){setRough(vcur,'keep',true);}
+  else if(vstage==='rough'&&(k==='x'||k==='X')){setRough(vcur,'delete',true);}
+  else if(vstage==='fine'&&(k===' '||k==='s'||k==='S')){setFineV(vcur,true);}
+  else return;
+  e.preventDefault();
+}
+load().catch(e=>{$('#main').innerHTML=`<p class="empty">读取失败：${esc(e.message)}。确认选片窗口（黑色命令行）还开着。</p>`;});
 </script>
 </body>
 </html>
