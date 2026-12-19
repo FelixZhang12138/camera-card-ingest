@@ -162,6 +162,7 @@ kbd{border:1px solid var(--dim);border-bottom-width:2px;border-radius:3px;paddin
       <h3>通用</h3>
       <dl>
         <dt><kbd>Z</kbd></dt><dd>撤销</dd>
+        <dt><kbd>R</kbd> / <kbd>⇧R</kbd></dt><dd>旋转当前照片 90°（只改显示，不动原片）</dd>
         <dt><kbd>?</kbd> / <kbd>Esc</kbd></dt><dd>打开 / 关闭这个说明</dd>
       </dl>
     </div>
@@ -179,6 +180,22 @@ let tab='photo', pstage='cull', vstage='rough', vcam='all';
 let mode='single', gi=0, fi=0, zoom=false, undo=[], vundo=[];
 let fmode='grid', fpos=0, fgridFocus=0, vcur=null;
 
+// ---------- 手动旋转（R 键；只改显示，不动原片，按张记在本浏览器）
+let rots={}, rotKey='rots';
+function rotOf(id){return rots[id]||0;}
+function rotStyle(id){const r=rots[id]; return r?`style="transform:rotate(${r}deg)"`:'';}
+function rotTag(id){const r=rots[id]; return r?`<span style="color:var(--gold)">↻${r}°</span>`:'';}
+function rotCurrent(ccw){
+  let id=null;
+  if(pstage==='fine'){ if(fmode==='single') id=F[fpos]; }
+  else if(mode==='single') id=curGroup().shots[fi];
+  if(!id) return;
+  rots[id]=((rots[id]||0)+(ccw?-90:90)+360)%360;
+  if(!rots[id]) delete rots[id];
+  localStorage.setItem(rotKey,JSON.stringify(rots));
+  render();
+}
+
 async function load(){
   const j=async u=>{try{return await (await fetch(u)).json();}catch(e){return {};}};
   idx=await j('/api/index'); vidx=await j('/api/vindex');
@@ -187,6 +204,7 @@ async function load(){
   (idx.shots||[]).forEach(s=>byId[s.id]=s);
   (vidx.clips||[]).forEach(c=>vById[c.id]=c);
   groups=idx.groups||[]; dates=idx.dates||[];
+  rotKey='rots:'+(idx.root||''); rots=JSON.parse(localStorage.getItem(rotKey)||'{}');
   const first=groups.findIndex(g=>!picks.groups[g.id]); gi=first<0?0:first;
   // 初筛已经全部看完、也选了照片 → 直接进入精选
   if(first<0 && Object.keys(picks.shots).length) pstage='fine';
@@ -295,16 +313,16 @@ function renderSingle(){
   const id=g.shots[fi], s=byId[id];
   const flags=[...(s.flags||[]), ...(s.blurry?['可能糊']:[])];
   $('#main').innerHTML=`
-    <div class="stage ${zoom?'zoom':''}"><img alt="${esc(s.name)}" src="${zoom?'/orig/'+id:'/cache/'+id+'_l.jpg'}"></div>
+    <div class="stage ${zoom?'zoom':''}"><img alt="${esc(s.name)}" src="${zoom?'/orig/'+id:'/cache/'+id+'_l.jpg'}" ${rotStyle(id)}></div>
     <div class="caption"><span class="name">${esc(s.name)}${s.raw?'（含 RAW）':''}</span><span>${fmtTime(s.time)}</span>
       <span>组 ${gi+1}/${groups.length} · 第 ${fi+1}/${g.shots.length} 张</span>
       ${g.shots.length>1?`<span>清晰度 ${Math.round((s.sharp_rel||1)*100)}%</span>`:''}
       ${id===g.suggest&&g.shots.length>1?'<span>★ 建议</span>':''}
       ${flags.map(f=>`<span class="flag">${f}</span>`).join('')}
-      ${picks.shots[id]?`<span style="color:var(--pencil)">已选：${picks.shots[id]}</span>`:''}</div>
+      ${picks.shots[id]?`<span style="color:var(--pencil)">已选：${picks.shots[id]}</span>`:''}${rotTag(id)}</div>
     <div class="strip" id="strip">${g.shots.map((x,i)=>{const t=byId[x];
       return `<button class="th ${t.blurry?'soft':''}" data-i="${i}" aria-current="${i===fi}" aria-label="${esc(t.name)}">
-        <img src="/cache/${x}_s.jpg" alt="">${x===g.suggest&&g.shots.length>1?'<span class="star">★</span>':''}${markHTML(x)}</button>`}).join('')}</div>`;
+        <img src="/cache/${x}_s.jpg" ${rotStyle(x)} alt="">${x===g.suggest&&g.shots.length>1?'<span class="star">★</span>':''}${markHTML(x)}</button>`}).join('')}</div>`;
   const a=$('#strip [aria-current=true]'); if(a) a.scrollIntoView({block:'nearest',inline:'nearest'});
   const n=groups[gi+1]; if(n) n.shots.slice(0,4).forEach(x=>{const im=new Image(); im.src='/cache/'+x+'_l.jpg';});
 }
@@ -315,7 +333,7 @@ function renderGrid(){
   $('#main').innerHTML=`<div class="grid" id="grid">${day.map(([x,i],k)=>{
       const show=pickedIn(x)[0]||x.suggest;
       return `<button class="tile ${picks.groups[x.id]?'seen':''} ${pickedIn(x).length?'picked':''}" data-g="${i}" data-k="${k}" title="点一下选中建议；双击打开这一组">
-        <img loading="lazy" src="/cache/${show}_s.jpg" alt="${esc(byId[show].name)}">${x.shots.length>1?`<span class="n">${x.shots.length} 张</span>`:''}${markHTML(show)}</button>`}).join('')}</div>
+        <img loading="lazy" src="/cache/${show}_s.jpg" ${rotStyle(show)} alt="${esc(byId[show].name)}">${x.shots.length>1?`<span class="n">${x.shots.length} 张</span>`:''}${markHTML(show)}</button>`}).join('')}</div>
     <div class="gridbar"><span>${g.date}：点一下 = 选中这一组的建议（分类：${picks.lastCat}，按 1–4 改）；双击 = 打开这一组细看</span><span class="spacer"></span>
       <button id="dayDone">这一天看完了，下一天</button></div>`;
   gridFocus=Math.min(gridFocus,day.length-1);
@@ -328,13 +346,13 @@ function renderFineSingle(){
   fpos=Math.max(0,Math.min(F.length-1,fpos));
   const id=F[fpos], s=byId[id], d=s.date, dayIdx=fineDays().get(d);
   $('#main').innerHTML=`
-    <div class="stage ${zoom?'zoom':''}"><img alt="${esc(s.name)}" src="${zoom?'/orig/'+id:'/cache/'+id+'_l.jpg'}">${picks.fine[id]&&!zoom?'<span class="bigstar">★</span>':''}</div>
+    <div class="stage ${zoom?'zoom':''}"><img alt="${esc(s.name)}" src="${zoom?'/orig/'+id:'/cache/'+id+'_l.jpg'}" ${rotStyle(id)}>${picks.fine[id]&&!zoom?'<span class="bigstar">★</span>':''}</div>
     <div class="caption"><span class="name">${esc(s.name)}${s.raw?'（含 RAW）':''}</span><span>${d} ${fmtTime(s.time)}</span>
       <span>第 ${fpos+1}/${F.length} 张</span><span>分类：${picks.shots[id]}</span>
-      ${picks.fine[id]?'<span style="color:var(--gold)">★ 精选（要修）</span>':'<span>空格 = 加入精选</span>'}</div>
+      ${picks.fine[id]?'<span style="color:var(--gold)">★ 精选（要修）</span>':'<span>空格 = 加入精选</span>'}${rotTag(id)}</div>
     <div class="strip" id="strip">${dayIdx.map(i=>{const x=F[i];
       return `<button class="th" data-fi="${i}" aria-current="${i===fpos}" aria-label="${esc(byId[x].name)}">
-        <img src="/cache/${x}_s.jpg" alt="">${fstarHTML(x)}</button>`}).join('')}</div>`;
+        <img src="/cache/${x}_s.jpg" ${rotStyle(x)} alt="">${fstarHTML(x)}</button>`}).join('')}</div>`;
   const a=$('#strip [aria-current=true]'); if(a) a.scrollIntoView({block:'nearest',inline:'nearest'});
   [F[fpos+1],F[fpos+2]].forEach(x=>{if(x){const im=new Image(); im.src='/cache/'+x+'_l.jpg';}});
 }
@@ -343,7 +361,7 @@ function renderFineGrid(){
   const d=curFineDay(), dayIdx=fineDays().get(d);
   $('#main').innerHTML=`<div class="grid big" id="grid">${dayIdx.map((i,k)=>{const x=F[i];
       return `<button class="tile ${picks.fine[x]?'fine':''}" data-fi="${i}" data-k="${k}" title="点一下 = 加入/去掉精选；双击 = 打开细看">
-        <img loading="lazy" src="/cache/${x}_s.jpg" alt="${esc(byId[x].name)}">${fstarHTML(x)}<span class="cat">${picks.shots[x]}</span></button>`}).join('')}</div>
+        <img loading="lazy" src="/cache/${x}_s.jpg" ${rotStyle(x)} alt="${esc(byId[x].name)}">${fstarHTML(x)}<span class="cat">${picks.shots[x]}</span></button>`}).join('')}</div>
     <div class="gridbar"><span>${d}：初筛选中的 ${dayIdx.length} 张。点一下 = ★精选（要修的）；双击 = 细看</span><span class="spacer"></span>
       <button id="fineDayDone">下一天</button></div>`;
   fgridFocus=Math.max(0,Math.min(fgridFocus,dayIdx.length-1));
@@ -534,6 +552,7 @@ document.addEventListener('keydown',e=>{
   if(k==='?'){ $('#help').classList.toggle('on'); return;}
   if($('#player').classList.contains('on')) return;
   if(k==='z'||k==='Z'){ doUndo(); e.preventDefault(); return;}
+  if((k==='r'||k==='R')&&tab==='photo'){ rotCurrent(e.shiftKey); e.preventDefault(); return;}
   if(tab==='video') return videoKey(e,k);
   if(pstage==='fine') return fineKey(e,k);
   if(!groups.length) return;
