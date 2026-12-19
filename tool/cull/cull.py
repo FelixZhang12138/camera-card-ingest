@@ -44,7 +44,7 @@ SKIP_DIRS = {'_选片', '_视频总览', '_待修图', '_待删除', '_导入记
 VSKIP_DIRS = SKIP_DIRS | {'SUB', 'THMBNL', 'MISC'}   # Sony 卡上的代理和封面不算视频
 CATEGORIES = ['人像', '风景', '静物', '未分类']
 WORK = '_选片'
-ANALYSIS_VERSION = 2  # 改了分析方法就加 1，旧缓存自动作废
+ANALYSIS_VERSION = 3  # 改了分析方法就加 1，旧缓存自动作废
 VWORK = '_视频总览'
 SPRITE_FRAMES = 10    # 视频悬停预览：每段取几帧
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -225,11 +225,11 @@ def _tag_int(data, e, ent):
 
 
 def raw_preview(path):
-    """从 TIFF 类 RAW（ARW/NEF/CR2/DNG/PEF…）里取出最大的内嵌 JPEG 预览和拍摄时间。"""
+    """从 TIFF 类 RAW（ARW/NEF/CR2/DNG/PEF…）里取出最大的内嵌 JPEG 预览、TIFF 层方向和拍摄时间。"""
     with open(path, 'rb') as f:
         data = f.read(64 * 1024 * 1024)
     ifds, e = _tiff_ifds(data)
-    best, when = None, None
+    best, when, orient = None, None, None
     for t in ifds:
         cands = []
         if 0x0201 in t and 0x0202 in t:
@@ -243,13 +243,18 @@ def raw_preview(path):
         if 0x9003 in t and when is None:
             typ, cnt, voff = t[0x9003]
             when = data[voff:voff + cnt].split(b'\x00')[0].decode('ascii', 'ignore')
+        # 内嵌预览常不带 EXIF orientation，方向记在 TIFF IFD 里（Sony ARW 竖拍 = 8）
+        if orient is None and 0x0112 in t:
+            o = _tag_int(data, e, t[0x0112])
+            if 1 <= o <= 8:
+                orient = o
     if best is None:
         if path.lower().endswith('.raf') and data[:8] == b'FUJIFILM':
             off, ln = struct.unpack('>II', data[84:92])
             if data[off:off + 2] == b'\xff\xd8':
-                return data[off:off + ln], when
-        return None, when
-    return data[best[0]:best[0] + best[1]], when
+                return data[off:off + ln], when, orient
+        return None, when, orient
+    return data[best[0]:best[0] + best[1]], when, orient
 
 
 # ---------------------------------------------------------------- 单张分析
@@ -278,8 +283,9 @@ def analyze(job):
     try:
         ext = os.path.splitext(src)[1].lower()
         raw_when = None
+        tiff_orient = None
         if ext in RAW_EXT:
-            blob, raw_when = raw_preview(src)
+            blob, raw_when, tiff_orient = raw_preview(src)
             if blob is None:
                 return shot_id, {'error': '无法读取 RAW 内嵌预览'}
             img = Image.open(io.BytesIO(blob))
@@ -297,6 +303,11 @@ def analyze(job):
             orient = int(img.getexif().get(0x0112) or 1)
         except Exception:
             pass
+        # RAW 的内嵌 JPEG 预览通常不带 EXIF orientation，方向记在 TIFF IFD 里；此时用 TIFF 方向
+        orient_from_tiff = False
+        if ext in RAW_EXT and orient == 1 and tiff_orient:
+            orient = tiff_orient
+            orient_from_tiff = True
         full_size = img.size
         # Sony 等相机的 JPG 是 MPO：文件末尾带一张约 1600px 的预览。只读这一小块，IO 少 20 倍以上。
         use_preview = False
@@ -329,6 +340,11 @@ def analyze(job):
                 img.draft('RGB', (1600, 1600))
             except Exception:
                 pass
+            if orient_from_tiff:
+                tr = {2: Image.FLIP_LEFT_RIGHT, 3: Image.ROTATE_180, 4: Image.FLIP_TOP_BOTTOM, 5: Image.TRANSPOSE,
+                      6: Image.ROTATE_270, 7: Image.TRANSVERSE, 8: Image.ROTATE_90}.get(orient)
+                if tr is not None:
+                    img = img.transpose(tr)
             img = ImageOps.exif_transpose(img).convert('RGB')
             full_size = img.size if ext in RAW_EXT else full_size if orient not in (5, 6, 7, 8) else (full_size[1], full_size[0])
         big = img.copy()
