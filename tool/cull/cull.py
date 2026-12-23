@@ -4,7 +4,7 @@
   python cull.py scan    <照片根目录>     扫描：缩略图、清晰度、曝光、连拍/相似分组（增量，可重复运行）
   python cull.py vscan   <视频根目录>     扫描视频：时长、分辨率、封面、悬停预览帧（需要 ffmpeg/ffprobe）
   python cull.py serve   <照片根目录> [--videos <视频根目录>]   打开本地选片网页（只需 Python 标准库）
-  python cull.py apply   <照片根目录> [--fine] [--dest <目录>]  初筛（或 --fine：精选）的照片复制到待修图/<分类>/
+  python cull.py apply   <照片根目录> [--fine] [--dest <目录>]  初筛（或 --fine：精选）的照片复制到待修图/<主题或日期>/<分类>/
   python cull.py vexport <视频根目录> [--dest <目录>]          精筛选中的视频复制出来剪辑
   python cull.py vapply  <视频根目录>     把粗筛标记为"删除"的视频移动到 _待删除/（不真正删除）
   python cull.py menu                     Mac 上的菜单（选片台.command 调用）
@@ -42,7 +42,9 @@ RAW_EXT = {'.arw', '.cr2', '.cr3', '.nef', '.nrw', '.raf', '.orf', '.rw2', '.pef
 VIDEO_EXT = {'.mp4', '.mov', '.mts', '.m2ts', '.avi', '.mxf'}
 SKIP_DIRS = {'_选片', '_视频总览', '_待修图', '_待删除', '_导入记录', '_工具', '代理'}
 VSKIP_DIRS = SKIP_DIRS | {'SUB', 'THMBNL', 'MISC'}   # Sony 卡上的代理和封面不算视频
-CATEGORIES = ['人像', '风景', '静物', '未分类']
+# 默认分类。前 9 个对应数字键 1–9，「未分类」固定是 0；在选片网页里点「编辑分类」可以增改，存在 设置.json
+FALLBACK_CAT = '未分类'
+CATEGORIES = ['人像', '风景', '静物', '人文', '建筑', '街景', '夜景', '室内', '美食', FALLBACK_CAT]
 WORK = '_选片'
 ANALYSIS_VERSION = 3  # 改了分析方法就加 1，旧缓存自动作废
 VWORK = '_视频总览'
@@ -105,6 +107,38 @@ def state_dir(root, kind):
     if IS_MAC:
         return os.path.join(MAC_STATE, _volume_key(root), kind)
     return os.path.join(root, kind)
+
+
+def settings_path(root):
+    """分类设置：Mac 上所有盘和卡共用一份；Windows 上放在归档盘的 _选片 里。"""
+    if STATE_OVERRIDE:
+        return os.path.join(STATE_OVERRIDE, '设置.json')
+    if IS_MAC:
+        return os.path.join(os.path.dirname(MAC_STATE), '设置.json')
+    return os.path.join(state_dir(root, WORK), '设置.json')
+
+
+def safe_name(name, limit=40):
+    """把用户输入变成 Windows 和 Mac 都能用的文件夹名；不能用时返回空字符串。"""
+    n = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', ' ', str(name or ''))
+    n = re.sub(r'\s+', ' ', n).strip(' .')[:limit].strip(' .')
+    if re.match(r'^(con|prn|aux|nul|com\d|lpt\d)$', n, re.I):
+        n += '_'
+    return n
+
+
+def clean_categories(cats):
+    out = []
+    for c in cats if isinstance(cats, list) else []:
+        c = safe_name(c, 12)
+        if c and c != FALLBACK_CAT and c not in out:
+            out.append(c)
+    return out[:40] + [FALLBACK_CAT]
+
+
+def load_categories(root):
+    saved = read_json(settings_path(root), {}).get('categories')
+    return clean_categories(saved) if saved else list(CATEGORIES)
 
 
 def legacy_dir(root, kind):
@@ -392,10 +426,23 @@ def analyze(job):
 
 # ---------------------------------------------------------------- scan
 
+def _walk(top):
+    """和 os.walk 一样用（可改 dirnames 来剪枝），但每一项都用 stat 判断是不是文件夹：
+    Paragon NTFS（Mac）的 readdir 会把文件夹报成文件，os.walk 会因此整个跳过它们。"""
+    dirs, files = [], []
+    for n in os.listdir(top):
+        (dirs if os.path.isdir(os.path.join(top, n)) else files).append(n)
+    yield top, dirs, files
+    for d in dirs:
+        p = os.path.join(top, d)
+        if not os.path.islink(p):
+            yield from _walk(p)
+
+
 def collect_shots(root):
     """遍历日期文件夹，把同名 JPG/HEIF + RAW 合并成一个"镜头"。"""
     shots = {}
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in _walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith('.'))
         rel_dir = os.path.relpath(dirpath, root)
         by_base = {}
@@ -672,7 +719,7 @@ def cmd_vscan(root, sprites=True):
     cache = os.path.join(work, 'cache')
     old = {c['id']: c for c in read_json(os.path.join(work, 'index.json'), {}).get('clips', [])}
     paths = []
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in _walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in VSKIP_DIRS and not d.startswith('.'))
         for fn in sorted(filenames):
             if os.path.splitext(fn)[1].lower() in VIDEO_EXT and not fn.startswith('._'):
@@ -727,6 +774,7 @@ class Handler(BaseHTTPRequestHandler):
     proot = None
     vroot = None
     lock = threading.Lock()
+    job = {'running': False}
 
     def log_message(self, *a):
         pass
@@ -788,6 +836,29 @@ class Handler(BaseHTTPRequestHandler):
             Handler._vbyid = {c['id']: c for c in Handler._vidx.get('clips', [])}
         return Handler._idx
 
+    def _json(self, obj, code=200):
+        return self._send(code, json.dumps(obj, ensure_ascii=False).encode('utf-8'))
+
+    def _start_apply(self, move):
+        """在后台线程里复制，网页轮询 /api/apply 看进度。一次只跑一个。"""
+        with Handler.lock:
+            if Handler.job.get('running'):
+                return False
+            Handler.job = {'running': True, 'n': 0, 'total': 0, 'name': ''}
+        root = self.proot
+
+        def work():
+            job = Handler.job
+            try:
+                res = run_apply(root, plan_apply(root, fine=True), fine=True, move=move,
+                                progress=lambda n, t, name: job.update(n=n, total=t, name=name))
+                job.update(res)
+            except Exception as ex:
+                job['error'] = str(ex) or type(ex).__name__
+            job['running'] = False
+        threading.Thread(target=work).start()
+        return True
+
     def do_HEAD(self):
         self.do_GET()
 
@@ -805,6 +876,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(read_json(os.path.join(state_dir(self.proot, WORK), 'picks.json'), {}) if self.proot else {}, ensure_ascii=False).encode('utf-8'))
         if p == '/api/vpicks':
             return self._send(200, json.dumps(read_json(os.path.join(state_dir(self.vroot, VWORK), 'picks.json'), {}) if self.vroot else {}, ensure_ascii=False).encode('utf-8'))
+        if p == '/api/settings':
+            return self._json({'categories': load_categories(self.proot) if self.proot else CATEGORIES, 'version': 2})
+        if p == '/api/plan' and self.proot:
+            return self._json(plan_summary(plan_apply(self.proot, fine=True)))
+        if p == '/api/apply':
+            return self._json(Handler.job)
         if p == '/api/info':
             return self._send(200, json.dumps({'photos': self.proot, 'videos': self.vroot, 'mac': IS_MAC,
                                                'photoDest': default_dest('photo-fine', self.proot), 'videoDest': default_dest('video', self.vroot)},
@@ -830,11 +907,33 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = urlparse(self.path).path
+        origin = self.headers.get('Origin')
+        if origin and urlparse(origin).netloc != self.headers.get('Host'):   # 只接受选片网页自己发来的请求
+            return self._send(403, b'{"ok":false}')
         n = int(self.headers.get('Content-Length') or 0)
         try:
             data = json.loads(self.rfile.read(n) or b'{}')
         except ValueError:
             return self._send(400, b'{"ok":false}')
+        if not isinstance(data, dict):
+            return self._send(400, b'{"ok":false}')
+        if p == '/api/settings' and self.proot:
+            cats = clean_categories(data.get('categories'))
+            path = settings_path(self.proot)
+            with Handler.lock:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                write_json(path, dict(read_json(path, {}), categories=cats))
+            return self._json({'ok': True, 'categories': cats})
+        if p == '/api/apply' and self.proot:
+            return self._json({'ok': self._start_apply(set(map(str, data.get('move') or [])) if isinstance(data.get('move'), list) else False)})
+        if p == '/api/reveal' and self.proot:
+            d = default_dest('photo-fine', self.proot)
+            if os.path.isdir(d):
+                if IS_MAC:
+                    subprocess.run(['open', d])
+                elif hasattr(os, 'startfile'):
+                    os.startfile(d)
+            return self._json({'ok': os.path.isdir(d)})
         if p == '/api/picks' and self.proot:
             target = os.path.join(state_dir(self.proot, WORK), 'picks.json')
         elif p == '/api/vpicks' and self.vroot:
@@ -889,59 +988,212 @@ def default_dest(kind, root=None):
     return os.path.join(base, {'photo': '_待修图', 'photo-fine': '_待修图精选', 'video': '_待剪辑'}[kind])
 
 
-def cmd_apply(root, dest, prefer_raw=True, redo_all=False, fine=False):
-    """只复制还没复制过的（记录在 applied.json / applied_fine.json），修完图把目标文件夹清空也不会重复复制。
-    fine=False：初筛选中的全部；fine=True：只复制精选（★ 要修的）。"""
+def _dest_index(dest, skip=()):
+    """待修图里现有的文件：(去掉日期前缀的文件名, 大小) → 路径。用来认出以前复制过、后来被挪过位置的副本。"""
+    out = {}
+    if not os.path.isdir(dest):
+        return out
+    for dirpath, dirnames, filenames in _walk(dest):
+        if os.path.samefile(dirpath, dest):
+            dirnames[:] = [d for d in dirnames if d not in skip]
+        dirnames[:] = [d for d in dirnames if not d.startswith('.')]
+        for fn in filenames:
+            if fn.startswith('.') or fn.endswith('.partial'):
+                continue
+            p = os.path.join(dirpath, fn)
+            try:
+                out.setdefault((re.sub(r'^\d{4}-\d{2}-\d{2}_', '', fn).lower(), os.path.getsize(p)), p)
+            except OSError:
+                pass
+    return out
+
+
+def plan_apply(root, dest=None, prefer_raw=True, redo_all=False, fine=False):
+    """算出每张选中的照片该去哪里，不动任何文件。目标 = <dest>/<主题或日期>/<分类>/<日期>_<文件名>。
+    status：copy 要复制；done 已在正确位置；move 复制过，但分类或主题后来改了；
+            gone 复制过、现在不在待修图里（修完清掉了，不再复制）。"""
     root = os.path.abspath(root)
-    work = ensure_state(root, WORK)
-    idx = read_json(os.path.join(work, 'index.json'), {})
+    work = state_dir(root, WORK)
     picks = read_json(os.path.join(work, 'picks.json'), {})
-    applied_path = os.path.join(work, 'applied_fine.json' if fine else 'applied.json')
-    applied = {} if redo_all else read_json(applied_path, {})
-    byid = {s['id']: s for s in idx.get('shots', [])}
+    applied = {} if redo_all else read_json(os.path.join(work, 'applied_fine.json' if fine else 'applied.json'), {})
+    byid = {s['id']: s for s in read_json(os.path.join(work, 'index.json'), {}).get('shots', [])}
     kept = picks.get('shots', {})
-    pool = {k: kept.get(k, '未分类') for k in picks.get('fine', {}) if picks['fine'][k]} if fine else kept
-    chosen = {k: v for k, v in pool.items() if k not in applied}
-    what = '精选' if fine else '初筛选中的照片'
-    if not chosen:
-        sys.exit('没有新的%s需要复制（已复制过的 %d 张不会重复复制；要全部重来用 --all）。' % (what, len(applied)))
+    pool = {k: kept.get(k) for k, v in picks.get('fine', {}).items() if v} if fine else kept
     dest = os.path.abspath(dest or default_dest('photo-fine' if fine else 'photo', root))
-    rows, copied, skipped = [], 0, 0
-    for k, cat in sorted(chosen.items(), key=lambda kv: (byid.get(kv[0], {}).get('date', ''), byid.get(kv[0], {}).get('time', ''))):
+    here = _dest_index(dest, skip=('初筛',) if fine else ())
+    cats = set(load_categories(root)) | set(CATEGORIES) | {safe_name(c, 12) for c in kept.values()}
+
+    items, guess = [], {}
+    for k, cat in pool.items():
         s = byid.get(k)
         if not s:
             continue
-        cat = cat if cat in CATEGORIES else '未分类'
-        srcs = [s['raw']] if (prefer_raw and s.get('raw')) else [s['rel']]
-        for rel in srcs:
-            src = os.path.join(root, rel)
+        rel = s['raw'] if (prefer_raw and s.get('raw')) else s['rel']
+        size = s['size'] if rel == s['rel'] else None
+        if size is None:
+            try:
+                size = os.path.getsize(os.path.join(root, rel))
+            except OSError:
+                size = 0
+        base = os.path.basename(rel)
+        old = here.get((base.lower(), size))
+        if old:
+            top = os.path.relpath(old, dest).split(os.sep)
+            if len(top) > 1 and top[0] not in cats and not DATE_RE.match(top[0]):
+                g = guess.setdefault(s['date'], {})
+                g[top[0]] = g.get(top[0], 0) + 1
+        items.append({'id': k, 'date': s['date'], 'time': s.get('time', ''), 'rel': rel, 'size': size, 'old': old,
+                      'cat': safe_name(cat, 12) or FALLBACK_CAT,
+                      'name': '%s_%s' % (s['date'], base) if s['date'] else base})
+    # 没填主题的日期：如果这天的照片已经放在某个主题文件夹里（比如 Oxford），就沿用它
+    guess = {d: max(g, key=g.get) for d, g in guess.items()}
+    themes = picks.get('themes', {})
+    for it in items:
+        d = it['date']
+        theme = safe_name(themes[d]) if d in themes else guess.get(d, '')
+        it['folder'] = theme or d or '未知日期'
+        it['dir'] = os.path.join(dest, it['folder'], it['cat'])
+        if it['old'] and not redo_all:
+            # samefile：Mac 和 Windows 的文件夹名不分大小写，oxford 和 Oxford 是同一个
+            it['status'] = 'done' if os.path.isdir(it['dir']) and os.path.samefile(os.path.dirname(it['old']), it['dir']) else 'move'
+        else:
+            it['status'] = 'gone' if it['id'] in applied else 'copy'
+    items.sort(key=lambda i: (i['date'], i['time'], i['name']))
+    return {'dest': dest, 'items': items, 'guess': guess}
+
+
+def plan_summary(plan):
+    """给网页和命令行看的汇总：每天一行，分类计数。"""
+    days = {}
+    for it in plan['items']:
+        d = days.setdefault(it['date'], {'date': it['date'], 'folder': it['folder'], 'copy': {}, 'move': {}, 'done': 0, 'gone': 0})
+        if it['status'] in ('copy', 'move'):
+            c = d[it['status']]
+            c[it['cat']] = c.get(it['cat'], 0) + 1
+        else:
+            d[it['status']] += 1
+    n = lambda st: sum(1 for i in plan['items'] if i['status'] == st)
+    try:
+        p = plan['dest']
+        while not os.path.isdir(p):
+            p = os.path.dirname(p)
+        free = shutil.disk_usage(p).free
+    except OSError:
+        free = None
+    return {'dest': plan['dest'], 'guess': plan['guess'], 'days': [days[d] for d in sorted(days)],
+            'copy': n('copy'), 'move': n('move'), 'done': n('done'), 'gone': n('gone'), 'free': free,
+            'bytes': sum(i['size'] for i in plan['items'] if i['status'] == 'copy')}
+
+
+def _place(dirname, name, size):
+    """目标路径；同名同大小 = 已经在了；同名但不是同一个文件 → 加 _2，绝不覆盖。返回 (路径, 是否已存在)。"""
+    stem, ext = os.path.splitext(name)
+    n = 1
+    while True:
+        p = os.path.join(dirname, name if n == 1 else '%s_%d%s' % (stem, n, ext))
+        if not os.path.exists(p):
+            return p, False
+        if os.path.getsize(p) == size:
+            return p, True
+        n += 1
+
+
+def _drop_if_empty(d, dest):
+    """移走照片后留下的空文件夹（只剩 .DS_Store 也算空）顺手删掉，一直到待修图这一层为止。"""
+    while os.path.normcase(d) != os.path.normcase(dest) and d.startswith(dest + os.sep):
+        try:
+            left = os.listdir(d)
+            if any(n != '.DS_Store' for n in left):
+                return
+            for n in left:
+                os.remove(os.path.join(d, n))
+            os.rmdir(d)
+        except OSError:
+            return
+        d = os.path.dirname(d)
+
+
+def run_apply(root, plan, fine=False, move=False, redo_all=False, progress=None):
+    """按 plan 复制（move=True 时也移动已复制过的副本；move=日期集合时只移动这些天的）。原片只读。每完成一张就记一次，断了可以接着来。"""
+    root, dest = os.path.abspath(root), plan['dest']
+    work = ensure_state(root, WORK)
+    path = os.path.join(work, 'applied_fine.json' if fine else 'applied.json')
+    applied = read_json(path, {})
+    todo = [i for i in plan['items'] if i['status'] == 'copy' or
+            (i['status'] == 'move' and (move is True or (move and i['date'] in move)))]
+    need = sum(i['size'] for i in todo if i['status'] == 'copy')
+    os.makedirs(dest, exist_ok=True)
+    if need > shutil.disk_usage(dest).free:
+        raise OSError('磁盘空间不够：需要 %.1f GB，只剩 %.1f GB' % (need / 1e9, shutil.disk_usage(dest).free / 1e9))
+    res = {'copied': 0, 'moved': 0, 'skipped': 0, 'missing': []}
+    rows = []
+    for n, it in enumerate(todo, 1):
+        os.makedirs(it['dir'], exist_ok=True)
+        if it['status'] == 'move':
+            dst, there = _place(it['dir'], os.path.basename(it['old']), it['size'])
+            if there:
+                res['skipped'] += 1
+            else:
+                os.rename(it['old'], dst)
+                _drop_if_empty(os.path.dirname(it['old']), dest)
+                res['moved'] += 1
+        else:
+            src = os.path.join(root, it['rel'])
             if not os.path.isfile(src):
-                log('  找不到原片，跳过：%s' % rel)
+                res['missing'].append(it['rel'])
+                _drop_if_empty(it['dir'], dest)
+                if progress:
+                    progress(n, len(todo), it['name'])
                 continue
-            name = '%s_%s' % (s['date'], os.path.basename(rel)) if s['date'] else os.path.basename(rel)
-            dst = os.path.join(dest, cat, name)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            if os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(src):
-                skipped += 1
+            dst, there = _place(it['dir'], it['name'], os.path.getsize(src))
+            if there:
+                res['skipped'] += 1
             else:
                 shutil.copy2(src, dst + '.partial')
                 os.replace(dst + '.partial', dst)
-                copied += 1
-            rows.append([cat, s['date'], s.get('time', ''), rel.replace('/', os.sep), dst])
-        applied[k] = {'cat': cat, 'at': dt.datetime.now().isoformat(timespec='seconds')}
-        write_json(applied_path, applied)
-    os.makedirs(dest, exist_ok=True)
-    stamp = dt.datetime.now().strftime('%Y%m%d_%H%M')
-    with open(os.path.join(dest, '%s清单_%s.csv' % ('精选' if fine else '初筛', stamp)), 'w', newline='', encoding='utf-8-sig') as f:
-        w = csv.writer(f)
-        w.writerow(['分类', '日期', '拍摄时间', '原片', '复制到'])
-        w.writerows(rows)
-    by = {}
-    for r in rows:
-        by[r[0]] = by.get(r[0], 0) + 1
-    log('完成：新复制 %d 个，已存在跳过 %d 个 → %s' % (copied, skipped, dest))
-    log('  ' + '  '.join('%s %d' % kv for kv in by.items()))
-    return dest
+                res['copied'] += 1
+        rows.append([it['folder'], it['cat'], it['date'], it['time'], it['rel'].replace('/', os.sep), dst])
+        applied[it['id']] = {'cat': it['cat'], 'folder': it['folder'], 'at': dt.datetime.now().isoformat(timespec='seconds')}
+        write_json(path, applied)
+        if progress:
+            progress(n, len(todo), it['name'])
+    if rows:
+        stamp = dt.datetime.now().strftime('%Y%m%d_%H%M%S')
+        with open(os.path.join(dest, '%s清单_%s.csv' % ('精选' if fine else '初筛', stamp)), 'w', newline='', encoding='utf-8-sig') as f:
+            w = csv.writer(f)
+            w.writerow(['文件夹', '分类', '日期', '拍摄时间', '原片', '复制到'])
+            w.writerows(rows)
+    return res
+
+
+def cmd_apply(root, dest, prefer_raw=True, redo_all=False, fine=False, move=False, ask=False):
+    """只复制还没复制过的（记录在 applied.json / applied_fine.json），修完图把目标文件夹清空也不会重复复制。
+    fine=False：初筛选中的全部；fine=True：只复制精选（★ 要修的）。"""
+    root = os.path.abspath(root)
+    ensure_state(root, WORK)
+    plan = plan_apply(root, dest, prefer_raw, redo_all, fine)
+    sm = plan_summary(plan)
+    what = '精选' if fine else '初筛选中的照片'
+    if sm['move'] and not move:
+        log('另有 %d 张以前复制过，但现在的位置和分类 / 主题对不上；要一起挪进新文件夹就加 --move（已经导入像素蛋糕的别挪）。' % sm['move'])
+    if not sm['copy'] and not (move and sm['move']):
+        sys.exit('没有新的%s需要复制（已复制过的 %d 张不会重复复制；要全部重来用 --all）。' % (what, sm['done'] + sm['gone'] + sm['move']))
+    log('要复制 %d 张，共 %.1f GB → %s' % (sm['copy'], sm['bytes'] / 1e9, sm['dest']))
+    for d in sm['days']:
+        if d['copy']:
+            log('  %s  %s/  %s' % (d['date'], d['folder'], '  '.join('%s %d' % kv for kv in d['copy'].items())))
+    log('（文件夹名默认是日期；想用主题，在选片网页顶部的「主题」里填）')
+    if ask and input('回车开始，输入 q 取消：').strip().lower() == 'q':
+        sys.exit(0)
+    try:
+        res = run_apply(root, plan, fine, move, redo_all,
+                        lambda n, t, name: log('  %d/%d  %s' % (n, t, name)) if n % 10 == 0 or n == t else None)
+    except OSError as ex:
+        sys.exit('复制中断：%s\n已复制的不会丢，再运行一次会接着来。' % ex)
+    log('完成：新复制 %d 张，移动 %d 张，已存在跳过 %d 张 → %s' % (res['copied'], res['moved'], res['skipped'], sm['dest']))
+    if res['missing']:
+        log('  找不到原片，没有复制：%d 张（%s…）' % (len(res['missing']), res['missing'][0]))
+    return sm['dest']
 
 
 def _companions(root, c):
@@ -1077,7 +1329,7 @@ def cmd_menu():
         print()
         cmd_serve(photos, videos, 8765)
     elif action == 'apply':
-        d = cmd_apply(photos, None, fine=True)
+        d = cmd_apply(photos, None, fine=True, ask=True)
         if IS_MAC:
             subprocess.run(['open', d])
     elif action == 'vexport':
@@ -1094,7 +1346,7 @@ def main():
     a = sub.add_parser('scan'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--workers', type=int, default=max(2, (os.cpu_count() or 2) - 1)); a.add_argument('--time-limit', type=int, default=0, help='秒；到时存好进度退出')
     a = sub.add_parser('vscan'); a.add_argument('root', nargs='?', default=DEF_VIDEOS); a.add_argument('--no-sprites', action='store_true', help='不生成悬停预览帧')
     a = sub.add_parser('serve'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--videos', default=DEF_VIDEOS); a.add_argument('--port', type=int, default=8765); a.add_argument('--no-browser', action='store_true')
-    a = sub.add_parser('apply'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--dest'); a.add_argument('--fine', action='store_true', help='只复制精选（★ 要修的）'); a.add_argument('--jpg', action='store_true', help='复制 JPG 而不是 RAW'); a.add_argument('--all', action='store_true', help='忽略复制记录，全部重新复制')
+    a = sub.add_parser('apply'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--dest'); a.add_argument('--fine', action='store_true', help='只复制精选（★ 要修的）'); a.add_argument('--jpg', action='store_true', help='复制 JPG 而不是 RAW'); a.add_argument('--all', action='store_true', help='忽略复制记录，全部重新复制'); a.add_argument('--move', action='store_true', help='以前复制过、但分类或主题改了的副本，也挪到新文件夹')
     a = sub.add_parser('vexport'); a.add_argument('root', nargs='?', default=DEF_VIDEOS); a.add_argument('--dest'); a.add_argument('--all', action='store_true')
     a = sub.add_parser('vapply'); a.add_argument('root', nargs='?', default=DEF_VIDEOS)
     sub.add_parser('menu')
@@ -1106,7 +1358,7 @@ def main():
     elif x.cmd == 'serve':
         cmd_serve(x.root, x.videos, x.port, not x.no_browser)
     elif x.cmd == 'apply':
-        cmd_apply(x.root, x.dest, prefer_raw=not x.jpg, redo_all=x.all, fine=x.fine)
+        cmd_apply(x.root, x.dest, prefer_raw=not x.jpg, redo_all=x.all, fine=x.fine, move=x.move)
     elif x.cmd == 'vexport':
         cmd_vexport(x.root, x.dest, redo_all=x.all)
     elif x.cmd == 'vapply':
