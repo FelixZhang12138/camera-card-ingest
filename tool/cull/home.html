@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>选片台</title>
+<style>
+:root{color-scheme:dark;--bg:#141414;--up:#1f1f20;--hi:#2c2c2e;--ink:#ededee;--dim:#9c9ca1;--gold:#e9c46a;--warn:#ee9a88}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%}
+body{font:15px/1.5 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:var(--bg);color:var(--ink);padding:clamp(48px,14vh,150px) 24px 48px}
+main{max-width:640px;margin:auto}h1{font-size:34px;letter-spacing:-.02em;margin:0 0 28px}
+.s{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 20px;align-items:center;background:var(--up);border-radius:18px;padding:20px 22px;margin-bottom:12px}
+.s b{font-size:19px}.s p{margin:2px 0 0;color:var(--dim)}.a{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+button{font:inherit;color:inherit;background:var(--hi);border:0;border-radius:99px;padding:9px 18px;cursor:pointer;white-space:nowrap}button:hover{background:#3a3a3c}
+button.go{background:var(--ink);color:#111;font-weight:600}button.go:hover{background:#fff}button:disabled{opacity:.4;cursor:default}
+button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.none{background:none;border:1px dashed #48484a;color:var(--dim)}.bar{grid-column:1/-1;height:4px;border-radius:4px;background:#3a3a3c;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;background:var(--gold);transition:width .3s}
+.err{color:var(--warn);min-height:1.5em;margin-top:16px}
+@media(max-width:560px){.s{grid-template-columns:1fr}.a{justify-content:flex-start;margin-top:8px}}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style></head><body><main><h1>选片台</h1><div id="list"></div><div class="err" id="err" role="alert"></div></main>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const T={card:s=>['存储卡 '+s.name,'按时间看照片、打标签，再备份到备份盘',[['开始初筛','go']]],
+  archive:s=>['备份盘 '+s.name,'从备份过的照片里挑作品，放进待修图',[['打开','go'],['检查新文件','scan']]],
+  trial:()=>['试用','四张照片、两段视频的副本，全在试用文件夹里，随便点',[['打开','go'],['重新开始','reset']]]};
+let list=[], going=false, last='';
+function draw(st,busy){
+  const run=st.running, html=(list.some(s=>s.kind==='card')?'':'<div class="s none">插上存储卡，就会出现在这里。</div>')+list.map((s,i)=>{const [n,d,b]=T[s.kind](s), me=run&&st.path===s.path;
+    return `<div class="s"><div><b>${esc(n)}</b><p>${me?(st.total?`正在读取照片 ${st.n} / ${st.total}`:'正在读取…'):d}</p></div>
+      <div class="a">${b.map(([l,a])=>`<button class="${a==='go'?'go':''}" data-i="${i}" data-a="${a}" ${run||busy?'disabled':''}>${l}</button>`).reverse().join('')}</div>${me?`<div class="bar"><i style="width:${st.total?100*st.n/st.total:4}%"></i></div>`:''}</div>`}).join('');
+  if(html!==last){ $('#list').innerHTML=last=html; }
+}
+async function tick(){
+  try{ const r=await (await fetch('/api/sources')).json(); list=r.sources; draw(r.open,r.busy);
+    if(going&&!r.open.running){ going=false; if(r.open.error) $('#err').textContent='没打开：'+r.open.error; else { location.href='/'; return; } }
+    if(r.open.running) going=true;
+  }catch(e){ $('#err').textContent='选片台停了，关掉重新打开。'; }
+  setTimeout(tick,going?300:1500);
+}
+document.addEventListener('click',async e=>{ const b=e.target.closest('button'); if(!b) return; const s=list[b.dataset.i]; $('#err').textContent='';
+  document.querySelectorAll('button').forEach(x=>x.disabled=true); last='';
+  const r=await (await fetch('/api/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:s.path,scan:b.dataset.a==='scan',reset:b.dataset.a==='reset'})})).json();
+  if(r.ok) going=true; else $('#err').textContent=r.error; });
+tick();
+</script></body></html>

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>初稿 · 选片台</title>
+<style>
+:root{--surround:#2b2b2b;--panel:#232323;--line:#3a3a3a;--text:#e8e6e3;--dim:#9a9894;--pencil:#e2442f;--gold:#f2c14e;--keep:#7cb87a;--focus:#f2f0ec;
+  font-family:-apple-system,"PingFang SC",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--surround);color:var(--text);font-size:14px;line-height:1.5}
+button,select{font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:4px;padding:4px 10px;cursor:pointer}
+select{background:var(--panel)}
+button:hover{border-color:var(--dim)} button:disabled{opacity:.45;cursor:default}
+button:focus-visible,select:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+button.go{background:var(--text);color:var(--surround);border-color:var(--text);font-weight:600}
+a{color:var(--dim)}
+.app{display:flex;flex-direction:column;height:100vh}
+header,footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+footer{border-bottom:0;border-top:1px solid var(--line)}
+h1{font-size:15px;font-weight:600;margin:0} .dim{color:var(--dim)} .warn{color:#f0907f} .spacer{flex:1}
+.pbar{height:3px;background:var(--gold);width:0;transition:width .3s}
+main{flex:1;overflow:auto;padding:6px 16px 20px}
+h2{font-size:14px;font-weight:600;margin:16px 0 10px;color:var(--dim)}
+.row{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.card.cur{outline:2px solid var(--focus);outline-offset:2px}
+.card.pix{border-color:var(--pencil)} .card.pix .ph img{opacity:.4}
+.ph{display:block;position:relative;width:100%;aspect-ratio:3/2;background:#1f1f1f;border:0;border-radius:0;padding:0;cursor:zoom-in}
+.ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.tag{position:absolute;left:6px;top:6px;background:rgba(0,0,0,.7);padding:0 6px;border-radius:2px;font-size:12px}
+.bar.two{padding-bottom:0} .bar .lab{color:var(--dim);width:2.6em;flex:none}
+.bar{display:flex;gap:6px;padding:7px 8px;align-items:center;font-size:12px}
+.bar .n{flex:1;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar button{padding:2px 8px}
+button[aria-pressed=true]{background:var(--text);color:var(--surround);border-color:var(--text)}
+button.x[aria-pressed=true]{background:var(--pencil);border-color:var(--pencil);color:#111}
+.big{position:fixed;inset:0;background:#1c1c1c;display:none;flex-direction:column;z-index:5}
+.big.on{display:flex}
+.big .st{flex:1;min-height:0;position:relative}
+.big .st img{position:absolute;inset:12px;width:calc(100% - 24px);height:calc(100% - 24px);object-fit:contain}
+.big .bar{font-size:14px;background:var(--panel);border-top:1px solid var(--line);padding:8px 16px;flex-wrap:wrap}
+kbd{border:1px solid var(--dim);border-bottom-width:2px;border-radius:3px;padding:0 5px;font-family:inherit;font-size:12px}
+.empty{max-width:34em;margin:80px auto;text-align:center;color:var(--dim)}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>初稿</h1>
+    <select id="folder" aria-label="主题"></select>
+    <button id="run" class="go"></button>
+    <span id="msg" class="dim" role="status"></span>
+    <span class="spacer"></span>
+    <span class="dim">曲线 <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd>　处理 弱<kbd>4</kbd> 中<kbd>5</kbd> 强<kbd>6</kbd> 关<kbd>0</kbd>　<kbd>N</kbd> 去灰↔主体　<kbd>X</kbd> 回像素蛋糕　按住 <kbd>空格</kbd> 看原图　<kbd>Enter</kbd> 放大</span>
+    <a href="/" id="home">选片</a>
+  </header>
+  <div class="pbar" id="pbar"></div>
+  <main id="main"></main>
+  <footer><span id="sum"></span><span class="spacer"></span>
+    <button id="openPix">打开「回像素蛋糕」</button><button id="openFinal">打开「修图」</button>
+    <button id="confirm" class="go"></button></footer>
+</div>
+<div class="big" id="big" role="dialog" aria-modal="true" aria-label="放大看"><div class="st"><img id="bigImg" alt=""></div><div class="bar" id="bigBar"></div></div>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const T=[['light','轻'],['std','标准'],['deep','压暗']], K=[['0.6','弱'],['1','中'],['1.4','强']], LOOK={fog:'去灰',night:'主体',plain:'不处理'};
+let D={folders:[],items:[],job:{}}, folder=decodeURIComponent(location.hash.slice(1)), cur=0, big=false, before=false, note='', polling=false;
+const post=(p,b)=>fetch('/api/drafts/'+p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json());
+const url=(i,b)=>`/draft/${i.id}${b?'_b':''}.jpg?v=${i.v}`;
+async function load(){
+  try{
+    let d=await (await fetch('/api/drafts?folder='+encodeURIComponent(folder))).json();
+    if(!d.folders.some(f=>f.name===folder)){ const f=d.folders.find(f=>f.ready)||d.folders.find(f=>f.auto); folder=f?f.name:''; d=await (await fetch('/api/drafts?folder='+encodeURIComponent(folder))).json(); }
+    const by=new Map(D.items.map(x=>[x.id,x])); d.items.forEach(x=>{const o=by.get(x.id); x.was=x.look!=='plain'?x.look:o&&(o.look!=='plain'?o.look:o.was);});
+    const same=D.items.length===d.items.length&&d.items.every(x=>by.has(x.id));
+    if(same){ const m=new Map(d.items.map(x=>[x.id,x])); d.items=D.items.map(x=>m.get(x.id)); }
+    D=d; if(same) D.items.forEach(refresh); else draw(); chrome();
+  }catch(e){ note='连不上选片台：终端里的窗口关了。'; chrome(); return; }
+  if(D.job.running&&!polling){ polling=true; setTimeout(()=>{polling=false; load();},900); }
+}
+function looks(i){ const on=i.look!=='plain'; return `<button data-look title="N：去灰 ↔ 主体">${LOOK[on?i.look:'plain']}</button>`+K.map(([k,n])=>`<button data-k="${k}" aria-pressed="${on&&i.k===k}">${n}</button>`).join('')+`<button data-off aria-pressed="${!on}">关</button>`; }
+function btns(i){ return T.map(([k,n])=>`<button data-t="${k}" aria-pressed="${i.tier===k}">${n}</button>`).join('')+`<button class="x" data-x aria-pressed="${i.pix}">像素蛋糕</button>`; }
+function inner(i){
+  const odd=i.model&&i.model!==D.calibrated;
+  return `<button class="ph" data-big aria-label="放大 ${esc(i.name)}">${i.tier?`<img loading="lazy" alt="" src="${url(i,0)}">`:''}${i.old?'<span class="tag">旧版，待重出</span>':i.pix?'<span class="tag">回像素蛋糕</span>':i.done?'<span class="tag">已确认</span>':''}</button>
+    ${i.tier?`<div class="bar two"><span class="lab">处理</span>${looks(i)}</div>`:''}
+    <div class="bar"><span class="n" title="${esc(i.name)}">${esc(i.name.replace(/^\d{4}-\d\d-\d\d_(DSC)?/,''))}${i.err?` <span class="warn">${esc(i.err)}</span>`:odd?' <span class="warn">这台相机没校准过</span>':''}</span>${i.tier?btns(i):'<span class="dim">还没出</span>'}</div>`;
+}
+function draw(){
+  if(!D.items.length){ $('#main').innerHTML='<p class="empty">这里还没有非人像的 RAW。先在选片台里精选，再点「放进待修图」复制过来。</p>'; return; }
+  const g=new Map(); D.items.forEach((i,k)=>{const n=[i.group,i.cat].filter(Boolean).join(' · '); if(!g.has(n)) g.set(n,[]); g.get(n).push(k);});
+  const order=[...g.values()].flat(); D.items=order.map(k=>D.items[k]); let k=0;
+  $('#main').innerHTML=[...g].map(([n,a])=>`<h2>${esc(n)}　${a.length}</h2><div class="row">${a.map(()=>{const i=D.items[k++]; return `<div class="card ${i.pix?'pix':''}" id="c${i.id}">${inner(i)}</div>`;}).join('')}</div>`).join('');
+  setCur(Math.min(cur,D.items.length-1),false);
+}
+function refresh(i){ const c=$('#c'+i.id); if(!c) return; const s=JSON.stringify(i); if(c.dataset.s===s) return; c.dataset.s=s; c.classList.toggle('pix',i.pix); c.innerHTML=inner(i); if(big&&D.items[cur]===i) drawBig(); }
+function chrome(){
+  $('#folder').innerHTML=D.folders.filter(f=>f.auto).map(f=>`<option value="${esc(f.name)}" ${f.name===folder?'selected':''}>${esc(f.name)}（${f.ready}/${f.auto}）</option>`).join('');
+  const f=D.folders.find(x=>x.name===folder)||{auto:0,ready:0,skip:0}, j=D.job, left=f.auto-f.ready, ok=D.items.filter(i=>i.tier&&!i.old&&!i.pix), pix=D.items.filter(i=>i.pix), todo=ok.filter(i=>!i.done);
+  $('#run').textContent=left?`出初稿 ${left} 张`:'初稿都出好了'; $('#run').disabled=!left||j.running;
+  $('#pbar').style.width=j.running&&j.total?100*j.n/j.total+'%':0;
+  $('#msg').className=j.error||j.errors?'warn':'dim';
+  $('#msg').textContent=j.running?`正在处理 ${j.n} / ${j.total}`:j.error||note||(j.errors?`有 ${j.errors} 张出错`:'');
+  $('#sum').textContent=f.auto?`满意 ${ok.length}，回像素蛋糕 ${pix.length}；另有 ${f.skip} 张人像或未分类，不自动调`:'';
+  $('#confirm').textContent=`确认：${todo.length} 张放进「修图」`; $('#confirm').disabled=j.running||(!todo.length&&!pix.length);
+}
+function setCur(n,scroll=true){ if(!D.items.length) return; cur=Math.max(0,Math.min(D.items.length-1,n)); document.querySelectorAll('.card.cur').forEach(c=>c.classList.remove('cur')); const c=$('#c'+D.items[cur].id); if(c){c.classList.add('cur'); if(scroll) c.scrollIntoView({block:'nearest'});} if(big) drawBig(); }
+function show(){ const i=D.items[cur]; if(!i||!i.tier) return; if(big) $('#bigImg').src=url(i,before); else { const m=$('#c'+i.id+' img'); if(m) m.src=url(i,before); } }
+function drawBig(){ const i=D.items[cur]; $('#bigBar').innerHTML=`<span class="n">${esc(i.name)}　${cur+1} / ${D.items.length}</span>${i.tier?looks(i)+'<span style="width:14px"></span>'+btns(i):''}<button data-close>关闭（Esc）</button>`; show(); }
+function openBig(on){ big=on; $('#big').classList.toggle('on',on); if(on) drawBig(); }
+async function redo(i,o){ if(!i.tier||D.job.running||Object.keys(o).every(x=>i[x]===o[x])) return; note=''; const r=await post('run',{folder,ids:[i.id],...o}); if(r.ok){ D.job={running:true,n:0,total:1}; load(); } }
+const setK=(i,k)=>redo(i,i.look==='plain'?{look:i.was||'fog',k}:{k}), flip=i=>redo(i,{look:i.look==='night'?'fog':'night'}), off=i=>redo(i,{look:'plain'});
+async function setPix(i){ if(!i.tier) return; i.pix=!i.pix; refresh(i); chrome(); await post('mark',{id:i.id,pix:i.pix}); }
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button'); if(!b) return;
+  const c=b.closest('.card'); if(c) setCur(D.items.findIndex(i=>'c'+i.id===c.id),false);
+  const i=D.items[cur];
+  if(b.dataset.big!==undefined) openBig(true);
+  else if(b.dataset.close!==undefined) openBig(false);
+  else if(b.dataset.t) redo(i,{tier:b.dataset.t});
+  else if(b.dataset.k) setK(i,b.dataset.k);
+  else if(b.dataset.look!==undefined) flip(i);
+  else if(b.dataset.off!==undefined) off(i);
+  else if(b.dataset.x!==undefined) setPix(i);
+  else if(b.id==='run'){ note=''; await post('run',{folder}); load(); }
+  else if(b.id==='confirm'){ b.disabled=true; const r=await post('confirm',{folder}); note=r.ok?`放进「修图/${folder}」${r.final} 张${r.pix?`；${r.pix} 张 RAW 放进「回像素蛋糕」`:''}`:'没完成：'+r.error; load(); }
+  else if(b.id==='openPix') post('open',{folder,what:'pix'});
+  else if(b.id==='openFinal') post('open',{folder,what:'final'});
+  b.blur();
+});
+$('#folder').addEventListener('change',e=>{ folder=e.target.value; location.hash=encodeURIComponent(folder); cur=0; note=''; e.target.blur(); load(); });
+document.addEventListener('keydown',e=>{
+  if(e.metaKey||e.ctrlKey||e.altKey||e.target.tagName==='SELECT'||!D.items.length) return;
+  const i=D.items[cur], k=e.key, c=$('#c'+i.id), r=c&&c.parentElement, cols=r?Math.max(1,Math.round(r.clientWidth/(c.offsetWidth+14))):1;
+  if(k===' '){ e.preventDefault(); if(!before){before=true; show();} return; }
+  if(k==='ArrowRight') setCur(cur+1); else if(k==='ArrowLeft') setCur(cur-1);
+  else if(k==='ArrowDown') setCur(cur+(big?1:cols)); else if(k==='ArrowUp') setCur(cur-(big?1:cols));
+  else if('123'.includes(k)) redo(i,{tier:T[+k-1][0]}); else if('456'.includes(k)) setK(i,K[+k-4][0]); else if(k==='0') off(i); else if(k==='n'||k==='N') flip(i);
+  else if(k==='x'||k==='X') setPix(i);
+  else if(k==='Enter'&&e.target.tagName!=='BUTTON') openBig(!big); else if(k==='Escape') openBig(false); else return;
+  e.preventDefault();
+});
+document.addEventListener('keyup',e=>{ if(e.key===' '){before=false; show();} });
+load();
+</script>
+</body>
+</html>

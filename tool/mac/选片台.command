@@ -1,7 +1,7 @@
 #!/bin/bash
 # 选片台（Mac）：双击运行。
 # 第一次会在 ~/Library/Application Support/选片台/venv 建 Python 环境并装 Pillow、numpy（要联网，约 1 分钟）。
-# 选片记录写在 ~/Pictures/选片台/状态/，从不写归档盘和 SD 卡。
+# 选片记录写在 ~/Pictures/选片台/状态/，不写 SD 卡；归档盘只在点「备份初筛」时新增文件。
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 cd "$(dirname "$0")/.." || exit 1
 TOOL="$(pwd)"

@@ -9,10 +9,10 @@
   python cull.py vapply  <视频根目录>     把粗筛标记为"删除"的视频移动到 _待删除/（不真正删除）
   python cull.py menu                     Mac 上的菜单（选片台.command 调用）
 
-两轮筛选：照片 = 初筛（要保留的）→ 精选（要修的）；视频 = 粗筛（保留/删除）→ 精筛（要剪的）。
+两轮筛选：照片 = 初筛（要保留的，打人/物/景）→ 备份 → 精筛（能放进作品集、要修的）；视频 = 粗筛（保留/删除）→ 精筛（要剪的）。
 原片永远只读：scan/serve/apply/vexport 不修改、不移动任何原片。
 选片记录：Windows 上在 <根目录>/_选片、_视频总览；macOS 上一律写在 ~/Pictures/选片台/状态/ 里，
-不写归档盘（NTFS 在 Mac 上只读）也不写 SD 卡；第一次会沿用盘上已有的记录和缓存。
+不写 SD 卡；归档盘只在「备份初筛」时新增照片和导入记录（backup.py）。第一次会沿用盘上已有的记录和缓存。
 scan 依赖 Pillow + numpy；vscan 的预览帧需要 Pillow；其余只依赖标准库。
 """
 import argparse
@@ -23,6 +23,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import mmap
 import os
 import plistlib
 import re
@@ -34,7 +35,10 @@ import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
+
+import backup
+import drafts
 
 JPG_EXT = {'.jpg', '.jpeg'}
 HEIF_EXT = {'.hif', '.heif', '.heic'}
@@ -42,22 +46,33 @@ RAW_EXT = {'.arw', '.cr2', '.cr3', '.nef', '.nrw', '.raf', '.orf', '.rw2', '.pef
 VIDEO_EXT = {'.mp4', '.mov', '.mts', '.m2ts', '.avi', '.mxf'}
 SKIP_DIRS = {'_选片', '_视频总览', '_待修图', '_待删除', '_导入记录', '_工具', '代理'}
 VSKIP_DIRS = SKIP_DIRS | {'SUB', 'THMBNL', 'MISC'}   # Sony 卡上的代理和封面不算视频
-# 默认分类。前 9 个对应数字键 1–9，「未分类」固定是 0；在选片网页里点「编辑分类」可以增改，存在 设置.json
+# 标签只有三个，数字键 1–3，「未分类」是 0。旧照片上的旧标签原样保留，照常显示和复制
 FALLBACK_CAT = '未分类'
-CATEGORIES = ['人像', '风景', '静物', '人文', '建筑', '街景', '夜景', '室内', '美食', FALLBACK_CAT]
+CATEGORIES = ['人', '物', '景', FALLBACK_CAT]
+OLD_CATS = ['人像', '风景', '静物', '人文', '建筑', '街景', '夜景', '室内', '美食']
 WORK = '_选片'
+ANALYSIS_KEYS = ('time', 'w', 'h', 'sharp', 'mean', 'hi', 'lo', 'dhash', 'flags')
 ANALYSIS_VERSION = 3  # 改了分析方法就加 1，旧缓存自动作废
 VWORK = '_视频总览'
 SPRITE_FRAMES = 10    # 视频悬停预览：每段取几帧
 HERE = os.path.dirname(os.path.abspath(__file__))
 IS_MAC = sys.platform == 'darwin'
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+TZ_RE = re.compile(r'^[+-]\d\d:\d\d$')
 DJI_RE = re.compile(r'^DJI_(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})', re.I)
 
 
-def _find_archive():
+def in_trial(path):
+    return bool(path) and os.path.abspath(path).startswith(TRIAL + os.sep)
+
+
+def _find_archive(root=None):
     """归档根目录（下面有 照片/ 视频/）：工具放在 <归档>/_工具/cull/ 时就是上两级；
     在 Mac 上从别处运行时，找 /Volumes/*/相机原片。"""
+    if in_trial(root):
+        return TRIAL_ARCHIVE
+    if os.environ.get('CULL_ARCHIVE'):      # 测试用
+        return os.environ['CULL_ARCHIVE']
     here = os.path.dirname(os.path.dirname(HERE))
     if os.path.isdir(os.path.join(here, '照片')):
         return here
@@ -69,6 +84,9 @@ def _find_archive():
     return here
 
 
+# 试用：几张照片的副本，备份盘、待修图、选片记录全在这一个文件夹里，和真的互不相干
+TRIAL = os.path.expanduser('~/Pictures/选片台/试用')
+TRIAL_CARD, TRIAL_ARCHIVE = os.path.join(TRIAL, '存储卡'), os.path.join(TRIAL, '备份盘', '相机原片')
 ARCHIVE = _find_archive()
 DEF_PHOTOS = os.path.join(ARCHIVE, '照片')
 DEF_VIDEOS = os.path.join(ARCHIVE, '视频')
@@ -102,6 +120,8 @@ def state_dir(root, kind):
     """kind = WORK（照片）或 VWORK（视频）。Windows/Linux：<根目录>/<kind>（和以前一样）；
     macOS：~/Pictures/选片台/状态/<盘名 UUID>/<路径>/<kind>，从不写归档盘或 SD 卡。"""
     root = os.path.abspath(root)
+    if in_trial(root):
+        return os.path.join(TRIAL, '记录', os.path.relpath(root, TRIAL).replace(os.sep, '__'), kind)
     if STATE_OVERRIDE:
         return os.path.join(STATE_OVERRIDE, root.strip(os.sep).replace(os.sep, '__'), kind)
     if IS_MAC:
@@ -127,6 +147,11 @@ def safe_name(name, limit=40):
     return n
 
 
+def safe_theme(theme):
+    """主题可以用 / 分层，比如 旅行/Day1；每一层各自清理，最多 3 层。"""
+    return '/'.join([x for x in map(safe_name, re.split(r'[/\\]', str(theme or ''))) if x][:3])
+
+
 def clean_categories(cats):
     out = []
     for c in cats if isinstance(cats, list) else []:
@@ -136,9 +161,9 @@ def clean_categories(cats):
     return out[:40] + [FALLBACK_CAT]
 
 
-def load_categories(root):
-    saved = read_json(settings_path(root), {}).get('categories')
-    return clean_categories(saved) if saved else list(CATEGORIES)
+def known_categories(root):
+    """认得出的所有标签（文件夹名）：现在的三个、以前默认的、以前自己加过的。"""
+    return set(CATEGORIES) | set(OLD_CATS) | set(clean_categories(read_json(settings_path(root), {}).get('categories')))
 
 
 def legacy_dir(root, kind):
@@ -260,8 +285,12 @@ def _tag_int(data, e, ent):
 
 def raw_preview(path):
     """从 TIFF 类 RAW（ARW/NEF/CR2/DNG/PEF…）里取出最大的内嵌 JPEG 预览、TIFF 层方向和拍摄时间。"""
-    with open(path, 'rb') as f:
-        data = f.read(64 * 1024 * 1024)
+    # 用 mmap 只读文件头和预览图那几段（约 1–5 MB），不用把几十 MB 的 RAW 整个读进来
+    with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        return _raw_preview(data, path)
+
+
+def _raw_preview(data, path):
     ifds, e = _tiff_ifds(data)
     best, when, orient = None, None, None
     for t in ifds:
@@ -307,6 +336,28 @@ def _exif_time(img):
     except Exception:
         pass
     return None
+
+
+def exif_tz(path):
+    """照片里记的时区，比如 '+08:00'；没有就返回空字符串。"""
+    try:
+        if os.path.splitext(path)[1].lower() in RAW_EXT:
+            with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                for t in _tiff_ifds(data)[0]:
+                    for tag in (0x9011, 0x9010):
+                        if tag in t:
+                            typ, cnt, voff = t[tag]
+                            v = data[voff:voff + cnt].split(b'\x00')[0].decode('ascii', 'ignore').strip()
+                            if TZ_RE.match(v):
+                                return v
+            return ''
+        from PIL import Image
+        with Image.open(path) as img:
+            sub = img.getexif().get_ifd(0x8769)
+        v = str(sub.get(0x9011) or sub.get(0x9010) or '').strip('\x00 ')
+        return v if TZ_RE.match(v) else ''
+    except Exception:
+        return ''
 
 
 def analyze(job):
@@ -503,12 +554,74 @@ def build_groups(shots):
     return groups
 
 
-def _write_index(work, root, shots):
+def is_card(root):
+    return 'DCIM' in root.split(os.sep) or os.path.isdir(os.path.join(root, 'DCIM'))
+
+
+def mac_zone():
+    return os.path.realpath('/etc/localtime').split('zoneinfo/')[-1]
+
+
+def local_time(cam, tz, zone):
+    """相机时间 + 照片里的时区 → 当地时间。"""
+    from zoneinfo import ZoneInfo
+    return dt.datetime.fromisoformat(cam + tz).astimezone(ZoneInfo(zone)).replace(tzinfo=None).isoformat(timespec='milliseconds')
+
+
+def _apply_time(work, shots):
+    """卡上的照片：按用户选的规则换算时间和日期。cam 是相机原来的时间，永远不变，所以可以反复改。"""
+    rule = read_json(os.path.join(work, 'time.json'), {})
+    for s in shots.values():
+        if not s.get('time'):
+            continue
+        cam = s.setdefault('cam', s['time'])
+        s['time'] = local_time(cam, s['tz'], rule['zone']) if rule.get('from') and s.get('tz') and cam[:10] >= rule['from'] else cam
+        if 'folder' in s:
+            s['date'] = s['time'][:10]
+
+
+def time_question(root, zone=None):
+    """相机时区和这台电脑不一样、还没回答过 → 要问的内容；否则 None。"""
+    zone, work = zone or mac_zone(), state_dir(root, WORK)
+    rule = read_json(os.path.join(work, 'time.json'), {})
+    if not is_card(root) or rule.get('from'):
+        return None
+    days, camera = {}, ''
+    for s in read_json(os.path.join(work, 'index.json'), {}).get('shots', []):
+        cam, tz = s.get('cam'), s.get('tz')
+        if cam and tz and cam[:10] > rule.get('upto', '') and local_time(cam, tz, zone)[:16] != cam[:16]:
+            days[cam[:10]] = days.get(cam[:10], 0) + 1
+            camera = tz
+    if not days:
+        return None
+    # 先猜最近一次出行：从最后一天往前，隔 3 天以上没拍就算上一段
+    ds = sorted(days)
+    guess = ds[-1]
+    for d in reversed(ds):
+        if (dt.date.fromisoformat(guess) - dt.date.fromisoformat(d)).days > 3:
+            break
+        guess = d
+    return {'camera': camera, 'zone': zone, 'days': ds, 'guess': guess}
+
+
+def set_time_rule(root, start, zone=None):
+    """start = 从相机日期哪天起按当地时间；None = 全部按相机时间。"""
+    work = state_dir(root, WORK)
+    idx = read_json(os.path.join(work, 'index.json'), {})
+    shots = {s['id']: s for s in idx.get('shots', [])}
+    write_json(os.path.join(work, 'time.json'), {'from': start, 'zone': zone or mac_zone(),
+                                                 'upto': max([s['cam'][:10] for s in shots.values() if s.get('cam')] or [''])})
+    _write_index(work, root, shots, idx.get('version'))
+
+
+def _write_index(work, root, shots, version=ANALYSIS_VERSION):
     # 文件夹名不是日期（SD 卡的 100MSDCF / 10051030、旧备份文件夹）时，用拍摄时间的日期
     for s in shots.values():
         if not DATE_RE.match(s.get('date') or '') and s.get('time'):
             s.setdefault('folder', s.get('date'))
             s['date'] = s['time'][:10]
+    if is_card(root):
+        _apply_time(work, shots)
     groups = build_groups(shots)
     dates = {}
     for g in groups:
@@ -517,7 +630,7 @@ def _write_index(work, root, shots):
         d['shots'] += len(g['shots'])
     pending = sum(1 for s in shots.values() if 'time' not in s and 'error' not in s)
     write_json(os.path.join(work, 'index.json'), {
-        'root': root, 'version': ANALYSIS_VERSION, 'scanned': dt.datetime.now().isoformat(timespec='seconds'), 'pending': pending,
+        'root': root, 'version': version, 'scanned': dt.datetime.now().isoformat(timespec='seconds'), 'pending': pending,
         'shots': sorted(shots.values(), key=lambda s: (s['date'], s.get('time', ''), s['name'])),
         'groups': groups, 'dates': sorted(dates.values(), key=lambda d: d['date']),
         'categories': CATEGORIES,
@@ -535,12 +648,14 @@ def cmd_scan(root, workers, time_limit=0):
     prev = read_json(os.path.join(work, 'index.json'), {})
     old = {s['id']: s for s in prev.get('shots', [])} if prev.get('version') == ANALYSIS_VERSION else {}
     shots = collect_shots(root)
-    jobs = []
+    jobs, card = [], is_card(root)
     for k, s in shots.items():
         o = old.get(k)
         if o and o.get('size') == s['size'] and o.get('mtime') == s['mtime'] and 'error' not in o and 'time' in o \
                 and cache_file(root, WORK, k + '_s.jpg') and cache_file(root, WORK, k + '_l.jpg'):
-            s.update({x: o[x] for x in ('time', 'w', 'h', 'sharp', 'mean', 'hi', 'lo', 'dhash', 'flags')})
+            s.update({x: o[x] for x in ANALYSIS_KEYS + ('cam', 'tz') if x in o})
+            if card and 'cam' in o:
+                s['time'] = o['cam']
         else:
             jobs.append((k, os.path.join(root, s['rel']), cache, s['mtime']))
     jobs.sort(key=lambda j: shots[j[0]]['rel'])
@@ -575,6 +690,13 @@ def cmd_scan(root, workers, time_limit=0):
                     stopped = True   # 不再提交新任务，等正在跑的做完
         finally:
             ex.shutdown(wait=True)
+    if card:
+        need = [s for s in shots.values() if 'time' in s and 'tz' not in s]
+        if need:
+            log('读取 %d 张照片的时区…' % len(need))
+            with cf.ThreadPoolExecutor(4) as ex:
+                for s, tz in zip(need, ex.map(lambda s: exif_tz(os.path.join(root, s['rel'])), need)):
+                    s['tz'] = tz
     groups, dates, pending = _write_index(work, root, shots)
     bad = [s for s in shots.values() if 'error' in s]
     if pending:
@@ -583,6 +705,93 @@ def cmd_scan(root, workers, time_limit=0):
         log('完成：%d 个镜头 → %d 组，%d 个日期，%d 个无法读取' % (len(shots), len(groups), len(dates), len(bad)))
     for s in bad[:20]:
         log('  跳过', s['rel'], s['error'])
+
+
+# ---------------------------------------------------------------- 备份后：把选片结果转到备份盘的记录里
+
+def transfer(card, photos, items):
+    """items = backup.run 返回的、已经全部校验过的镜头。缩略图和分析结果直接搬过去，不用重新扫描。
+    备份盘那边已有的标签、主题、精选不覆盖。返回 {卡上的 id: 备份盘里的 id}。"""
+    cw, aw = state_dir(card, WORK), ensure_state(photos, WORK)
+    src = {s['id']: s for s in read_json(os.path.join(cw, 'index.json'), {}).get('shots', [])}
+    cp = read_json(os.path.join(cw, 'picks.json'), {})
+    ppath = os.path.join(aw, 'picks.json')
+    idx, picks = read_json(os.path.join(aw, 'index.json'), {}), read_json(ppath, {})
+    shots = {s['id']: s for s in idx.get('shots', [])}
+    for k in ('shots', 'groups', 'fine', 'themes'):
+        picks.setdefault(k, {})
+    if os.path.exists(ppath):
+        shutil.copy2(ppath, os.path.join(aw, 'picks_转入前_%s.json' % dt.datetime.now().strftime('%Y%m%d_%H%M%S')))
+    ids = {}
+    for it in items:
+        s = src.get(it['id'])
+        if not s or it['id'] not in cp.get('shots', {}):
+            continue
+        dst = {f['rel']: f['dst'].split('/', 1)[1] for f in it['files']}      # 去掉开头的 照片/
+        rel = dst[s['rel']]
+        n = ids[it['id']] = sid(rel)
+        day = os.path.basename(os.path.dirname(rel))
+        if n not in shots:
+            st = os.stat(os.path.join(photos, rel))
+            shots[n] = dict({x: s[x] for x in ANALYSIS_KEYS + ('cam', 'tz') if x in s}, id=n, date=day, name=os.path.basename(rel),
+                            rel=rel, files=[dst[f] for f in s['files']], raw=dst.get(s['raw']), size=st.st_size, mtime=st.st_mtime)
+            for x in ('_s.jpg', '_l.jpg'):
+                c = cache_file(card, WORK, it['id'] + x)
+                if c:
+                    shutil.copy2(c, os.path.join(aw, 'cache', n + x))
+        if n not in picks['shots']:
+            picks['shots'][n] = cp['shots'][it['id']]
+            if cp.get('fine', {}).get(it['id']):
+                picks['fine'][n] = True
+        if cp.get('themes', {}).get(s['date']) and not picks['themes'].get(day):
+            picks['themes'][day] = cp['themes'][s['date']]
+    if ids:
+        new = set(ids.values())
+        for g in _write_index(aw, photos, shots, idx.get('version', ANALYSIS_VERSION))[0]:
+            if new & set(g['shots']):
+                picks['groups'].setdefault(g['id'], {'reviewed': True})
+        write_json(ppath, picks)
+        backup.mark_transferred(cw, [f['rel'] for it in items if it['id'] in ids for f in it['files']])
+    return ids
+
+
+def card_videos(card, clips=()):
+    """卡上的每段视频，连同 Sony 的 XML 和代理、大疆的 LRF。规则和 ingest-card.ps1 一样。"""
+    date = {c['rel']: c.get('date') for c in clips}
+    out = []
+    for d, dirs, files in _walk(card):
+        dirs[:] = sorted(x for x in dirs if x not in ('SUB', 'THMBNL') and not x.startswith('.'))
+        for fn in sorted(files):
+            if fn.startswith('.') or os.path.splitext(fn)[1].lower() not in VIDEO_EXT:
+                continue
+            full = os.path.join(d, fn)
+            rel = lambda p: os.path.relpath(p, card).replace(os.sep, '/')
+            stem, xml, proxy = os.path.splitext(fn)[0], _sony_xml(full), find_proxy(full)
+            fs = [(rel(full), {'stem': stem, 'sub': ''})]
+            if xml:
+                fs.append((rel(xml), {'stem': stem, 'sub': ''}))
+            if proxy:
+                fs.append((rel(proxy), {'stem': stem, 'sub': '' if os.path.dirname(proxy) == d else '代理'}))
+            out.append({'id': sid(rel(full)), 'name': fn, 'files': fs,
+                        'date': date.get(rel(full)) or _clip_date(d, fn, xml, '', os.stat(full).st_mtime)})
+    return out
+
+
+def transfer_videos(card, videos, items):
+    """卡上给视频做的标记（保留、删除、★）带到备份盘那边，已有的不覆盖。"""
+    cp = read_json(os.path.join(state_dir(card, VWORK), 'picks.json'), {})
+    path = os.path.join(ensure_state(videos, VWORK), 'picks.json')
+    picks, n = read_json(path, {}), 0
+    for k in ('clips', 'fine'):
+        picks.setdefault(k, {})
+    for it in items:
+        new, mark = sid(it['files'][0]['dst'].split('/', 1)[1]), cp.get('clips', {}).get(it['id'])
+        if mark and new not in picks['clips']:
+            picks['clips'][new], n = mark, n + 1
+            if cp.get('fine', {}).get(it['id']):
+                picks['fine'][new] = True
+    if n:
+        write_json(path, picks)
 
 
 # ---------------------------------------------------------------- vscan
@@ -775,6 +984,10 @@ class Handler(BaseHTTPRequestHandler):
     vroot = None
     lock = threading.Lock()
     job = {'running': False}
+    open = {'running': False}    # 首页正在打开（扫描）哪个来源
+    uid = None      # 打开时那张卡 / 那块盘的编号
+    _idx = None
+    card = None      # 切到备份盘之前打开的那张卡 (照片, 视频)
 
     def log_message(self, *a):
         pass
@@ -783,7 +996,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store' if ctype.startswith('application/json') else 'max-age=3600')
+        self.send_header('Cache-Control', 'no-store' if ctype.startswith(('application/json', 'text/html')) else 'max-age=3600')
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -829,17 +1042,19 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def _index(self):
-        if not hasattr(Handler, '_idx'):
-            Handler._idx = read_json(os.path.join(state_dir(self.proot, WORK), 'index.json'), {}) if self.proot else {}
-            Handler._byid = {s['id']: s for s in Handler._idx.get('shots', [])}
+        idx = Handler._idx
+        if idx is None:
+            idx = read_json(os.path.join(state_dir(self.proot, WORK), 'index.json'), {}) if self.proot else {}
+            Handler._byid = {s['id']: s for s in idx.get('shots', [])}
             Handler._vidx = read_json(os.path.join(state_dir(self.vroot, VWORK), 'index.json'), {}) if self.vroot else {}
             Handler._vbyid = {c['id']: c for c in Handler._vidx.get('clips', [])}
-        return Handler._idx
+            Handler._idx = idx
+        return idx
 
     def _json(self, obj, code=200):
         return self._send(code, json.dumps(obj, ensure_ascii=False).encode('utf-8'))
 
-    def _start_apply(self, move):
+    def _start_apply(self, move, draft=False):
         """在后台线程里复制，网页轮询 /api/apply 看进度。一次只跑一个。"""
         with Handler.lock:
             if Handler.job.get('running'):
@@ -850,14 +1065,123 @@ class Handler(BaseHTTPRequestHandler):
         def work():
             job = Handler.job
             try:
-                res = run_apply(root, plan_apply(root, fine=True), fine=True, move=move,
+                plan = plan_apply(root, fine=True)
+                res = run_apply(root, plan, fine=True, move=move,
                                 progress=lambda n, t, name: job.update(n=n, total=t, name=name))
                 job.update(res)
+                if draft and IS_MAC:     # 复制完接着给非人像出初稿
+                    tops = sorted({i['folder'].split('/')[0] for i in plan['items'] if i['status'] == 'copy'})
+                    if tops and drafts.start(self._cats(), RAW_EXT, tops):
+                        job['draft'] = tops[0]
             except Exception as ex:
                 job['error'] = str(ex) or type(ex).__name__
             job['running'] = False
         threading.Thread(target=work).start()
         return True
+
+    def _start_vexport(self):
+        with Handler.lock:
+            if Handler.job.get('running'):
+                return False
+            Handler.job = {'running': True, 'type': 'video', 'n': 0, 'total': 0, 'name': ''}
+        root = self.vroot
+
+        def work():
+            job = Handler.job
+            try:
+                job.update(run_vexport(root, default_dest('video', root), lambda n, t, name: job.update(n=n, total=t, name=name)))
+            except Exception as ex:
+                job['error'] = str(ex) or type(ex).__name__
+            job['running'] = False
+        threading.Thread(target=work).start()
+        return True
+
+    def _backup_info(self):
+        root, arc = self.proot, _find_archive(self.proot)
+        if swapped():
+            return {'swapped': True}
+        ok = os.path.isdir(os.path.join(arc, '照片'))
+        q = time_question(root)
+        r = {'archive': arc if ok else None, 'question': q, 'whole': os.path.isdir(os.path.join(root, 'DCIM'))}
+        if ok:
+            st, idx = state_dir(root, WORK), self._index()
+            picks = read_json(os.path.join(st, 'picks.json'), {})
+            for k in ('keep', 'rest'):
+                r[k] = backup.summary(backup.plan(root, st, arc, idx, picks, k))
+            r['video'] = backup.summary(backup.plan_videos(root, st, arc, card_videos(root, Handler._vidx.get('clips', []))))
+            r['card'] = backup.card_status(root, st, arc)
+            r['free'] = shutil.disk_usage(arc).free
+        return r
+
+    def _start_backup(self, days, kind):
+        root, arc = self.proot, _find_archive(self.proot)
+        if swapped() or not os.path.isdir(os.path.join(arc, '照片')) or time_question(root):
+            return False
+        with Handler.lock:
+            if Handler.job.get('running'):
+                return False
+            Handler.job = {'running': True, 'type': 'backup', 'kind': kind, 'total': 0, 'done': 0}
+        st, idx = state_dir(root, WORK), self._index()
+        picks = read_json(os.path.join(st, 'picks.json'), {})
+        themes = [safe_theme(picks.get('themes', {}).get(d, '')) for d in days]
+        label = '_'.join(dict.fromkeys(t.replace('/', '_') for t in themes if t)) or '_'.join(days[:3])
+        rule = read_json(os.path.join(st, 'time.json'), {})
+        note = '日期：相机日期 %s 起换算成当地时间（%s）' % (rule['from'], rule['zone']) if rule.get('from') else ''
+
+        def work():
+            job = Handler.job
+            try:
+                plan = backup.plan_videos(root, st, arc, card_videos(root, Handler._vidx.get('clips', []))) if kind == 'video' \
+                    else backup.plan(root, st, arc, idx, picks, kind)
+                res = backup.run(plan, set(days), label, job.update, note if kind != 'video' else '')
+                shots = res.pop('shots')
+                job.update(res)
+                if kind == 'video' and shots:
+                    job['phase'] = 'move'
+                    videos = os.path.join(arc, '视频')
+                    transfer_videos(root, videos, shots)
+                    if shutil.which('ffmpeg'):
+                        _run_scan('vscan', videos)      # 备份盘的视频页才看得到新的
+                if kind == 'keep':
+                    job['phase'] = 'move'
+                    photos = os.path.join(arc, '照片')
+                    ids = transfer(root, photos, shots)
+                    job.update(ids=ids, photos=photos, day=min((s['date'] for s in shots), default=''))
+                    if res['record']:       # 标签和主题跟着备份走，换硬盘、换电脑都不丢
+                        now = read_json(os.path.join(state_dir(photos, WORK), 'picks.json'), {})
+                        write_json(os.path.join(res['record'], '选片记录.json'),
+                                   {'themes': {d: now['themes'].get(d) for d in days if now['themes'].get(d)},
+                                    'shots': {f['dst']: now['shots'].get(ids[s['id']]) for s in shots if s['id'] in ids for f in s['files']}})
+            except Exception as ex:
+                job['error'] = (ex.strerror if isinstance(ex, OSError) and ex.strerror else str(ex)) or type(ex).__name__
+            job['running'] = False
+        threading.Thread(target=work).start()
+        return True
+
+    def _set_source(self, to):
+        """备份完从备份盘接着精筛；也能回到卡。"""
+        if to == 'archive':
+            arc = _find_archive(self.proot)
+            new = (os.path.join(arc, '照片'), os.path.join(arc, '视频'))
+            if not os.path.exists(os.path.join(state_dir(new[0], WORK), 'index.json')):
+                return False
+        elif Handler.card and os.path.isdir(Handler.card[0]):
+            new = Handler.card
+        else:
+            return False
+        with Handler.lock:
+            if Handler.job.get('running'):
+                return False
+            if self.proot and is_card(self.proot):
+                Handler.card = (self.proot, self.vroot)
+            Handler.proot, v = new
+            Handler.vroot = v if v and os.path.exists(os.path.join(state_dir(v, VWORK), 'index.json')) else None
+            Handler.job = {'running': False}
+            Handler._idx, Handler.uid = None, _uid(new[0])
+        return True
+
+    def _cats(self):
+        return known_categories(self.proot or HERE)
 
     def do_HEAD(self):
         self.do_GET()
@@ -865,11 +1189,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         p = unquote(urlparse(self.path).path)
         self._index()
-        if p in ('/', '/index.html'):
-            with open(os.path.join(HERE, 'review.html'), 'rb') as f:
+        if p == '/api/sources':
+            return self._json({'sources': sources(), 'open': Handler.open, 'busy': bool(Handler.job.get('running'))})
+        if p in ('/', '/index.html', '/home'):
+            with open(os.path.join(HERE, 'review.html' if (self.proot or self.vroot) and p != '/home' else 'home.html'), 'rb') as f:
                 return self._send(200, f.read(), 'text/html; charset=utf-8')
+        if p == '/drafts' and IS_MAC:
+            with open(os.path.join(HERE, 'drafts.html'), 'rb') as f:
+                return self._send(200, f.read(), 'text/html; charset=utf-8')
+        if p == '/api/drafts' and IS_MAC:
+            return self._json(drafts.listing(self._cats(), RAW_EXT, parse_qs(urlparse(self.path).query).get('folder', [None])[0]))
+        if p.startswith('/draft/') and IS_MAC:
+            return self._file(drafts.cache(os.path.basename(p)), 'image/jpeg')
         if p == '/api/index':
-            return self._send(200, json.dumps(Handler._idx, ensure_ascii=False).encode('utf-8'))
+            return self._json(self._index())
         if p == '/api/vindex':
             return self._send(200, json.dumps(Handler._vidx, ensure_ascii=False).encode('utf-8'))
         if p == '/api/picks':
@@ -877,13 +1210,19 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/api/vpicks':
             return self._send(200, json.dumps(read_json(os.path.join(state_dir(self.vroot, VWORK), 'picks.json'), {}) if self.vroot else {}, ensure_ascii=False).encode('utf-8'))
         if p == '/api/settings':
-            return self._json({'categories': load_categories(self.proot) if self.proot else CATEGORIES, 'version': 2})
+            return self._json({'categories': CATEGORIES, 'version': 2})
         if p == '/api/plan' and self.proot:
             return self._json(plan_summary(plan_apply(self.proot, fine=True)))
+        if p == '/api/vplan' and self.vroot:
+            return self._json(plan_vexport(self.vroot, default_dest('video', self.vroot)))
         if p == '/api/apply':
             return self._json(Handler.job)
+        if p == '/api/backup' and IS_MAC and self.proot and is_card(self.proot):
+            return self._json(self._backup_info())
         if p == '/api/info':
             return self._send(200, json.dumps({'photos': self.proot, 'videos': self.vroot, 'mac': IS_MAC,
+                                               'trial': in_trial(self.proot), 'videoBusy': bool(Handler.open.get('video')), 'card': bool(IS_MAC and self.proot and is_card(self.proot)), 'question': time_question(self.proot) if IS_MAC and self.proot else None,
+                                               'backTo': bool(Handler.card and self.proot != Handler.card[0]),
                                                'photoDest': default_dest('photo-fine', self.proot), 'videoDest': default_dest('video', self.vroot)},
                                               ensure_ascii=False).encode('utf-8'))
         name = os.path.basename(p)
@@ -917,17 +1256,54 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, b'{"ok":false}')
         if not isinstance(data, dict):
             return self._send(400, b'{"ok":false}')
-        if p == '/api/settings' and self.proot:
-            cats = clean_categories(data.get('categories'))
-            path = settings_path(self.proot)
+        if p.startswith('/api/drafts/') and IS_MAC:
+            folder, ids = str(data.get('folder') or ''), data.get('ids')
+            if p.endswith('/run'):
+                ok = lambda key, allowed: data.get(key) if data.get(key) in allowed else None
+                return self._json({'ok': drafts.start(self._cats(), RAW_EXT, [folder], set(map(str, ids)) if isinstance(ids, list) else None,
+                                                      ok('tier', drafts.TIERS), ok('look', drafts.LOOKS), ok('k', drafts.STRENGTH))})
+            if p.endswith('/mark'):
+                drafts.mark(data.get('id'), data.get('pix'))
+                return self._json({'ok': True})
+            if p.endswith('/confirm'):
+                try:
+                    return self._json(dict(drafts.confirm(self._cats(), RAW_EXT, folder), ok=True))
+                except OSError as ex:
+                    return self._json({'ok': False, 'error': str(ex)})
+            if p.endswith('/open') and folder in drafts.scan(self._cats(), RAW_EXT):
+                d = {'final': os.path.join(drafts.DONE, folder), 'pix': os.path.join(drafts.TRY, folder, '回像素蛋糕')}.get(data.get('what'))
+                if d and os.path.isdir(d):
+                    subprocess.run(['open', d])
+                return self._json({'ok': True})
+            return self._send(404, b'{}')
+        if p == '/api/open':
+            return self._json(open_source(str(data.get('path') or ''), bool(data.get('scan')), bool(data.get('reset'))))
+        # 网页打开着、来源却已经换了（比如从卡换到备份盘）：旧网页的保存会盖掉另一边的记录，一律拒绝
+        mine = self.vroot if p == '/api/vpicks' else self.proot
+        if mine and unquote(self.headers.get('X-Root') or '') != mine:
+            return self._json({'ok': False, 'stale': True}, 409)
+        if p == '/api/source':
+            return self._json({'ok': self._set_source(data.get('to'))})
+        if p == '/api/time' and self.proot and is_card(self.proot):
+            start = data.get('from')
+            if start is not None and not DATE_RE.match(str(start)):
+                return self._send(400, b'{"ok":false}')
             with Handler.lock:
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                write_json(path, dict(read_json(path, {}), categories=cats))
-            return self._json({'ok': True, 'categories': cats})
+                if Handler.job.get('running'):
+                    return self._json({'ok': False})
+                set_time_rule(self.proot, start)
+                Handler._idx = None
+            return self._json({'ok': True})
+        if p == '/api/backup' and IS_MAC and self.proot and is_card(self.proot):
+            days = [d for d in data.get('days') or [] if DATE_RE.match(str(d))]
+            return self._json({'ok': bool(days) and self._start_backup(days, data['kind'] if data.get('kind') in ('rest', 'video') else 'keep')})
         if p == '/api/apply' and self.proot:
-            return self._json({'ok': self._start_apply(set(map(str, data.get('move') or [])) if isinstance(data.get('move'), list) else False)})
+            return self._json({'ok': self._start_apply(set(map(str, data.get('move') or [])) if isinstance(data.get('move'), list) else False, bool(data.get('draft')))})
+        if p == '/api/vexport' and self.vroot:
+            return self._json({'ok': self._start_vexport()})
         if p == '/api/reveal' and self.proot:
-            d = default_dest('photo-fine', self.proot)
+            d = default_dest('video', self.vroot) if data.get('kind') == 'video' else default_dest('photo-fine', self.proot)
+            os.makedirs(d, exist_ok=True)
             if os.path.isdir(d):
                 if IS_MAC:
                     subprocess.run(['open', d])
@@ -946,7 +1322,102 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, b'{"ok":true}')
 
 
-def cmd_serve(root, vroot, port, open_browser=True):
+def _uid(root):
+    """/Volumes 下的盘：现在插着的是哪一张（卡大多都叫 Untitled，只看名字会认错）。"""
+    if not (IS_MAC and (root or '').startswith('/Volumes/')):
+        return None
+    _volume_key.cache_clear()
+    return _volume_key(os.sep.join(root.split(os.sep)[:3]))
+
+
+def swapped():
+    return Handler.uid is not None and _uid(Handler.proot) != Handler.uid
+
+
+def sources():
+    """首页列出的来源：插着的卡、备份盘、试用。"""
+    out = []
+    for v in sorted(os.listdir('/Volumes')) if IS_MAC else []:
+        base = os.path.join('/Volumes', v)
+        if os.path.isdir(os.path.join(base, '相机原片', '照片')):
+            out.append({'kind': 'archive', 'name': v, 'path': os.path.join(base, '相机原片', '照片')})
+        elif os.path.isdir(os.path.join(base, 'DCIM')):
+            out.append({'kind': 'card', 'name': v, 'path': base})
+    if os.path.isdir(TRIAL_CARD):
+        out.append({'kind': 'trial', 'name': '试用', 'path': TRIAL_CARD})
+    return sorted(out, key=lambda s: ('card', 'archive', 'trial').index(s['kind']))
+
+
+def _run_scan(cmd, root):
+    """在子进程里扫描，把「n/总数」读出来给首页显示。"""
+    p = subprocess.Popen([sys.executable, '-B', '-u', os.path.abspath(__file__), cmd, root], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+    last = ''
+    for line in p.stdout:
+        last = line.strip() or last
+        m = re.search(r'(\d+)/(\d+)', line) if cmd == 'scan' else None
+        if m:
+            Handler.open.update(n=int(m[1]), total=int(m[2]))
+        m = re.search(r'需要分析 (\d+) 个', line)
+        if m:
+            Handler.open.update(n=0, total=int(m[1]))
+    if p.wait():
+        raise RuntimeError(last or '扫描失败')
+
+
+def open_source(path, scan=False, reset=False):
+    src = next((s for s in sources() if s['path'] == path), None)
+    if not src:
+        return {'ok': False, 'error': '找不到了，是不是拔掉了？'}
+    with Handler.lock:
+        if Handler.job.get('running'):
+            return {'ok': False, 'error': '正在备份或复制，等它做完再换。'}
+        if Handler.open.get('running') or Handler.open.get('video'):
+            return {'ok': False, 'error': '还在读取上一个，稍等一下。'}
+        Handler.open = {'running': True, 'path': path, 'n': 0, 'total': 0}
+
+    def work():
+        st = Handler.open
+        try:
+            for f in (_volume_key, state_dir, _legacy_cache_names):     # App 一直开着，盘可能换过
+                f.cache_clear()
+            if src['kind'] == 'trial':
+                if reset:
+                    for d in ('备份盘', '待修图', '记录'):
+                        shutil.rmtree(os.path.join(TRIAL, d), ignore_errors=True)
+                os.makedirs(os.path.join(TRIAL_ARCHIVE, '照片'), exist_ok=True)
+            has = lambda r, k: os.path.exists(os.path.join(state_dir(r, k), 'index.json'))
+            ensure_state(path, WORK)
+            if src['kind'] != 'archive' or scan or not has(path, WORK):
+                _run_scan('scan', path)
+            video = {'card': path, 'trial': path, 'archive': os.path.join(os.path.dirname(path), '视频')}.get(src['kind'])
+            with Handler.lock:
+                Handler.proot, Handler.vroot = path, video if video and has(video, VWORK) else None
+                Handler.card, Handler.job, Handler._idx, Handler.uid = None, {'running': False}, None, _uid(path)
+            if video and (src['kind'] != 'archive' or scan) and os.path.isdir(video) and shutil.which('ffmpeg'):    # 视频慢，放到后面读，不耽误看照片
+                st.update(video=True)
+                st['running'] = False
+                _run_scan('vscan', video)
+                with Handler.lock:
+                    if Handler.proot == path and has(video, VWORK):
+                        Handler.vroot, Handler._idx = video, None
+        except Exception as ex:
+            st['error'] = str(ex) or type(ex).__name__
+        st.update(running=False, video=False)
+    threading.Thread(target=work, daemon=True).start()
+    return {'ok': True}
+
+
+def cmd_app(port):
+    """Mac 应用用：不带来源启动，先到首页。应用退出（标准输入关闭）时跟着退出。"""
+    def wait():
+        sys.stdin.buffer.read()
+        os._exit(0)
+    threading.Thread(target=wait, daemon=True).start()
+    cmd_serve(None, None, port, open_browser=False)
+
+
+def cmd_serve(root, vroot, port, open_browser=True, page=''):
     Handler.proot = os.path.abspath(root) if root else None
     Handler.vroot = os.path.abspath(vroot) if vroot else None
     for r, kind in ((Handler.proot, WORK), (Handler.vroot, VWORK)):
@@ -955,9 +1426,10 @@ def cmd_serve(root, vroot, port, open_browser=True):
     if Handler.vroot and not os.path.exists(os.path.join(state_dir(Handler.vroot, VWORK), 'index.json')):
         Handler.vroot = None
     if Handler.proot and not os.path.exists(os.path.join(state_dir(Handler.proot, WORK), 'index.json')):
-        if not Handler.vroot:
+        if not Handler.vroot and not page:
             sys.exit('还没有扫描：先运行 python cull.py scan "%s"' % root)
         Handler.proot = None
+    Handler.uid = _uid(Handler.proot)
     srv = None
     for p in range(port, port + 20):
         try:
@@ -969,7 +1441,7 @@ def cmd_serve(root, vroot, port, open_browser=True):
     url = 'http://127.0.0.1:%d/' % port
     log('选片网页：%s   （关掉这个窗口就停止；选择会自动保存）' % url)
     if open_browser:
-        threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.8, lambda: webbrowser.open(url + page)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -980,7 +1452,9 @@ def cmd_serve(root, vroot, port, open_browser=True):
 
 def default_dest(kind, root=None):
     """photo = 初筛复制（以前的 _待修图）；photo-fine = 精选；video = 精筛视频。
-    Mac 上放本机：~/Pictures/待修图、~/Movies/待剪辑（归档盘只读，SD 卡迟早要格式化）。"""
+    Mac 上放本机：~/Pictures/待修图、~/Movies/待剪辑（SD 卡迟早要格式化）。"""
+    if in_trial(root):
+        return os.path.join(TRIAL, '待修图' if kind != 'video' else '待剪辑')
     if IS_MAC:
         return os.path.expanduser({'photo': '~/Pictures/待修图/初筛', 'photo-fine': '~/Pictures/待修图',
                                    'video': '~/Movies/待剪辑'}[kind])
@@ -1021,7 +1495,7 @@ def plan_apply(root, dest=None, prefer_raw=True, redo_all=False, fine=False):
     pool = {k: kept.get(k) for k, v in picks.get('fine', {}).items() if v} if fine else kept
     dest = os.path.abspath(dest or default_dest('photo-fine' if fine else 'photo', root))
     here = _dest_index(dest, skip=('初筛',) if fine else ())
-    cats = set(load_categories(root)) | set(CATEGORIES) | {safe_name(c, 12) for c in kept.values()}
+    cats = known_categories(root) | {safe_name(c, 12) for c in kept.values()}
 
     items, guess = [], {}
     for k, cat in pool.items():
@@ -1038,10 +1512,12 @@ def plan_apply(root, dest=None, prefer_raw=True, redo_all=False, fine=False):
         base = os.path.basename(rel)
         old = here.get((base.lower(), size))
         if old:
-            top = os.path.relpath(old, dest).split(os.sep)
-            if len(top) > 1 and top[0] not in cats and not DATE_RE.match(top[0]):
+            top = os.path.relpath(old, dest).split(os.sep)[:-1]
+            if top and top[-1] in cats:
+                top.pop()
+            if top and top[0] not in cats and not DATE_RE.match(top[0]):
                 g = guess.setdefault(s['date'], {})
-                g[top[0]] = g.get(top[0], 0) + 1
+                g['/'.join(top)] = g.get('/'.join(top), 0) + 1
         items.append({'id': k, 'date': s['date'], 'time': s.get('time', ''), 'rel': rel, 'size': size, 'old': old,
                       'cat': safe_name(cat, 12) or FALLBACK_CAT,
                       'name': '%s_%s' % (s['date'], base) if s['date'] else base})
@@ -1050,9 +1526,9 @@ def plan_apply(root, dest=None, prefer_raw=True, redo_all=False, fine=False):
     themes = picks.get('themes', {})
     for it in items:
         d = it['date']
-        theme = safe_name(themes[d]) if d in themes else guess.get(d, '')
+        theme = safe_theme(themes[d]) if d in themes else guess.get(d, '')
         it['folder'] = theme or d or '未知日期'
-        it['dir'] = os.path.join(dest, it['folder'], it['cat'])
+        it['dir'] = os.path.join(dest, *it['folder'].split('/'), it['cat'])
         if it['old'] and not redo_all:
             # samefile：Mac 和 Windows 的文件夹名不分大小写，trip 和 Trip 是同一个
             it['status'] = 'done' if os.path.isdir(it['dir']) and os.path.samefile(os.path.dirname(it['old']), it['dir']) else 'move'
@@ -1113,6 +1589,15 @@ def _drop_if_empty(d, dest):
         d = os.path.dirname(d)
 
 
+def copy_checked(src, dst):
+    """复制，落盘后从硬盘重读一遍比对。不一致就删掉这个副本，返回 False。"""
+    h = backup._copy(src, dst, os.stat(src), lambda n: None)
+    if backup.md5(dst) == h:
+        return True
+    os.remove(dst)
+    return False
+
+
 def run_apply(root, plan, fine=False, move=False, redo_all=False, progress=None):
     """按 plan 复制（move=True 时也移动已复制过的副本；move=日期集合时只移动这些天的）。原片只读。每完成一张就记一次，断了可以接着来。"""
     root, dest = os.path.abspath(root), plan['dest']
@@ -1125,7 +1610,7 @@ def run_apply(root, plan, fine=False, move=False, redo_all=False, progress=None)
     os.makedirs(dest, exist_ok=True)
     if need > shutil.disk_usage(dest).free:
         raise OSError('磁盘空间不够：需要 %.1f GB，只剩 %.1f GB' % (need / 1e9, shutil.disk_usage(dest).free / 1e9))
-    res = {'copied': 0, 'moved': 0, 'skipped': 0, 'missing': []}
+    res = {'copied': 0, 'moved': 0, 'skipped': 0, 'missing': [], 'bad': []}
     rows = []
     for n, it in enumerate(todo, 1):
         os.makedirs(it['dir'], exist_ok=True)
@@ -1148,10 +1633,14 @@ def run_apply(root, plan, fine=False, move=False, redo_all=False, progress=None)
             dst, there = _place(it['dir'], it['name'], os.path.getsize(src))
             if there:
                 res['skipped'] += 1
-            else:
-                shutil.copy2(src, dst + '.partial')
-                os.replace(dst + '.partial', dst)
+            elif copy_checked(src, dst):
                 res['copied'] += 1
+            else:
+                res['bad'].append(it['name'])
+                _drop_if_empty(it['dir'], dest)
+                if progress:
+                    progress(n, len(todo), it['name'])
+                continue
         rows.append([it['folder'], it['cat'], it['date'], it['time'], it['rel'].replace('/', os.sep), dst])
         applied[it['id']] = {'cat': it['cat'], 'folder': it['folder'], 'at': dt.datetime.now().isoformat(timespec='seconds')}
         write_json(path, applied)
@@ -1191,6 +1680,8 @@ def cmd_apply(root, dest, prefer_raw=True, redo_all=False, fine=False, move=Fals
     except OSError as ex:
         sys.exit('复制中断：%s\n已复制的不会丢，再运行一次会接着来。' % ex)
     log('完成：新复制 %d 张，移动 %d 张，已存在跳过 %d 张 → %s' % (res['copied'], res['moved'], res['skipped'], sm['dest']))
+    if res['bad']:
+        log('  复制后和原片不一致，已删掉副本：%d 张，再运行一次会重试' % len(res['bad']))
     if res['missing']:
         log('  找不到原片，没有复制：%d 张（%s…）' % (len(res['missing']), res['missing'][0]))
     return sm['dest']
@@ -1203,39 +1694,74 @@ def _companions(root, c):
     return [src] + ([x] if x else [])
 
 
-def cmd_vexport(root, dest, redo_all=False):
-    """把精筛选中的视频复制到 <dest>/<日期>/，原片不动。记录在 vexported.json，不重复复制。"""
-    root = os.path.abspath(root)
+def plan_vexport(root, dest, redo_all=False):
+    """★ 精筛视频里还没复制过的，按日期列出来。"""
+    work = state_dir(root, VWORK)
+    byid = {c['id']: c for c in read_json(os.path.join(work, 'index.json'), {}).get('clips', [])}
+    done = {} if redo_all else read_json(os.path.join(work, 'vexported.json'), {})
+    fine = [k for k, v in read_json(os.path.join(work, 'picks.json'), {}).get('fine', {}).items() if v and k in byid]
+    todo = sorted((byid[k] for k in fine if k not in done), key=lambda c: (c.get('date') or '', c['name']))
+    days = {}
+    for c in todo:
+        days[c.get('date') or '未知日期'] = days.get(c.get('date') or '未知日期', 0) + 1
+    near = dest
+    while not os.path.isdir(near):
+        near = os.path.dirname(near)
+    return {'dest': dest, 'ids': [c['id'] for c in todo], 'days': days, 'done': len(fine) - len(todo),
+            'bytes': sum(c['size'] for c in todo), 'free': shutil.disk_usage(near).free}
+
+
+def run_vexport(root, dest, progress=None, redo_all=False):
+    """把 ★ 精筛视频复制到 <dest>/<日期>/ 并校验，原片不动。记录在 vexported.json，不重复复制。"""
     work = ensure_state(root, VWORK)
-    idx = read_json(os.path.join(work, 'index.json'), {})
-    picks = read_json(os.path.join(work, 'picks.json'), {})
+    plan = plan_vexport(root, dest, redo_all)
+    if plan['bytes'] > plan['free']:
+        raise OSError('磁盘空间不够：需要 %.1f GB，只剩 %.1f GB' % (plan['bytes'] / 1e9, plan['free'] / 1e9))
+    byid = {c['id']: c for c in read_json(os.path.join(work, 'index.json'), {}).get('clips', [])}
     rec_path = os.path.join(work, 'vexported.json')
-    done = {} if redo_all else read_json(rec_path, {})
-    byid = {c['id']: c for c in idx.get('clips', [])}
-    chosen = [k for k, v in picks.get('fine', {}).items() if v and k in byid and k not in done]
-    if not chosen:
-        sys.exit('没有新的精筛视频需要复制（已复制过的 %d 段不会重复；要全部重来用 --all）。' % len(done))
-    dest = os.path.abspath(dest or default_dest('video', root))
-    total = sum(byid[k]['size'] for k in chosen)
-    log('要复制 %d 段，共 %.1f GB → %s' % (len(chosen), total / 1e9, dest))
-    n = 0
-    for k in sorted(chosen, key=lambda k: (byid[k].get('date') or '', byid[k]['name'])):
+    done = read_json(rec_path, {})
+    res = {'copied': 0, 'skipped': 0, 'missing': [], 'bad': []}
+    for n, k in enumerate(plan['ids'], 1):
         c = byid[k]
-        for src in _companions(root, c):
-            if not os.path.isfile(src):
-                log('  找不到，跳过：%s' % src)
-                continue
-            tag = (c.get('cam') or '') + '_' if c.get('cam') in ('DJI', 'Sony') else ''
-            dst = os.path.join(dest, c.get('date') or '未知日期', tag + os.path.basename(src))
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            if not (os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(src)):
-                shutil.copy2(src, dst + '.partial')
-                os.replace(dst + '.partial', dst)
+        if progress:
+            progress(n - 1, len(plan['ids']), c['name'])
+        main = os.path.join(root, c['rel'])
+        if not os.path.isfile(main):
+            res['missing'].append(c['rel'])
+            continue
+        folder = os.path.join(dest, c.get('date') or '未知日期')
+        os.makedirs(folder, exist_ok=True)
+        tag = c['cam'] + '_' if c.get('cam') in ('DJI', 'Sony') else ''
+        ok = True
+        for i, src in enumerate(_companions(root, c)):
+            dst, there = _place(folder, tag + os.path.basename(src), os.path.getsize(src))
+            if not there and not copy_checked(src, dst):
+                ok = False
+            elif i == 0:
+                res['skipped' if there else 'copied'] += 1
+        if not ok:
+            res['bad'].append(c['name'])
+            continue
         done[k] = {'at': dt.datetime.now().isoformat(timespec='seconds')}
         write_json(rec_path, done)
-        n += 1
-        log('  [%d/%d] %s %s' % (n, len(chosen), c.get('date'), c['name']))
-    log('完成：%d 段 → %s' % (n, dest))
+        if progress:
+            progress(n, len(plan['ids']), c['name'])
+    return res
+
+
+def cmd_vexport(root, dest, redo_all=False):
+    root = os.path.abspath(root)
+    ensure_state(root, VWORK)
+    dest = os.path.abspath(dest or default_dest('video', root))
+    plan = plan_vexport(root, dest, redo_all)
+    if not plan['ids']:
+        sys.exit('没有新的精筛视频需要复制（已复制过的 %d 段不会重复；要全部重来用 --all）。' % plan['done'])
+    log('要复制 %d 段，共 %.1f GB → %s' % (len(plan['ids']), plan['bytes'] / 1e9, dest))
+    res = run_vexport(root, dest, lambda n, t, name: log('  [%d/%d] %s' % (n, t, name)), redo_all)
+    log('完成：新复制 %d 段，已经在了 %d 段 → %s' % (res['copied'], res['skipped'], dest))
+    for k, why in (('missing', '找不到原片'), ('bad', '复制后不一致，再运行一次会重试')):
+        if res[k]:
+            log('  %s：%s' % (why, '、'.join(res[k])))
     return dest
 
 
@@ -1304,7 +1830,7 @@ def _sources():
 def cmd_menu():
     print('\n选片台\n')
     action = _ask('要做什么？输入数字回车（直接回车退出）：', [
-        ('选片：照片（初筛 → 精选）和视频（粗筛 → 精筛）', 'serve'),
+        ('选片：照片（初筛 → 备份 → 精筛）和视频（粗筛 → 精筛）', 'serve'),
         ('把 ★精选照片 复制到 %s' % default_dest('photo-fine'), 'apply'),
         ('把 ★精筛视频 复制到 %s' % default_dest('video'), 'vexport')])
     print()
@@ -1349,7 +1875,9 @@ def main():
     a = sub.add_parser('apply'); a.add_argument('root', nargs='?', default=DEF_PHOTOS); a.add_argument('--dest'); a.add_argument('--fine', action='store_true', help='只复制精选（★ 要修的）'); a.add_argument('--jpg', action='store_true', help='复制 JPG 而不是 RAW'); a.add_argument('--all', action='store_true', help='忽略复制记录，全部重新复制'); a.add_argument('--move', action='store_true', help='以前复制过、但分类或主题改了的副本，也挪到新文件夹')
     a = sub.add_parser('vexport'); a.add_argument('root', nargs='?', default=DEF_VIDEOS); a.add_argument('--dest'); a.add_argument('--all', action='store_true')
     a = sub.add_parser('vapply'); a.add_argument('root', nargs='?', default=DEF_VIDEOS)
+    a = sub.add_parser('drafts', help='非人像自动初稿（Mac）'); a.add_argument('--port', type=int, default=8765); a.add_argument('--no-browser', action='store_true')
     sub.add_parser('menu')
+    a = sub.add_parser('app'); a.add_argument('--port', type=int, default=8765)
     x = ap.parse_args()
     if x.cmd == 'scan':
         cmd_scan(x.root, x.workers, x.time_limit)
@@ -1363,6 +1891,10 @@ def main():
         cmd_vexport(x.root, x.dest, redo_all=x.all)
     elif x.cmd == 'vapply':
         cmd_vapply(x.root)
+    elif x.cmd == 'drafts':
+        cmd_serve(None, None, x.port, not x.no_browser, page='drafts')
+    elif x.cmd == 'app':
+        cmd_app(x.port)
     elif x.cmd == 'menu':
         try:
             cmd_menu()
