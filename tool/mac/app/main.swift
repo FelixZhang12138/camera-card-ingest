@@ -9,7 +9,7 @@ let port = 8765
 /// 从别的窗口切回来时，第一下点击就生效
 final class Web: WKWebView { override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } }
 
-final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
     var window: NSWindow!, web: WKWebView!, server: Process?, url: URL?, quitting = false
     let input = Pipe()
 
@@ -23,7 +23,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         window.backgroundColor = NSColor(white: 0.078, alpha: 1)
         window.minSize = NSSize(width: 760, height: 520)
         window.isReleasedWhenClosed = false
-        web = Web(frame: .zero, configuration: WKWebViewConfiguration())
+        let conf = WKWebViewConfiguration()
+        conf.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "pick")
+        web = Web(frame: .zero, configuration: conf)
         web.navigationDelegate = self
         web.uiDelegate = self
         web.underPageBackgroundColor = window.backgroundColor
@@ -112,6 +114,21 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     func webView(_ w: WKWebView, decidePolicyFor a: WKNavigationAction, decisionHandler done: @escaping (WKNavigationActionPolicy) -> Void) {
         if let u = a.request.url, let h = u.host, h != "127.0.0.1" { NSWorkspace.shared.open(u); return done(.cancel) }
         done(.allow)
+    }
+
+    /// 网页里点「更换…」：打开系统的选文件夹窗口，把选中的路径还给网页（取消 = null）
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage, replyHandler done: @escaping (Any?, String?) -> Void) {
+        guard m.frameInfo.isMainFrame, m.frameInfo.securityOrigin.host == "127.0.0.1", let b = m.body as? [String: String] else { return done(nil, "不支持") }
+        let p = NSOpenPanel()
+        p.canChooseFiles = false
+        p.canChooseDirectories = true
+        p.canCreateDirectories = true
+        p.message = b["title"] ?? ""
+        p.prompt = "选这里"
+        var start = URL(fileURLWithPath: b["start"] ?? NSHomeDirectory())
+        while !FileManager.default.fileExists(atPath: start.path), start.path != "/" { start.deleteLastPathComponent() }
+        p.directoryURL = start
+        p.beginSheetModal(for: window) { r in done(r == .OK ? p.url!.path : NSNull(), nil) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }

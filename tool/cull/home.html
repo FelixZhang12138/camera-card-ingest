@@ -12,15 +12,38 @@ button.go{background:var(--ink);color:#111;font-weight:600}button.go:hover{backg
 button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .none{background:none;border:1px dashed #48484a;color:var(--dim)}.bar{grid-column:1/-1;height:4px;border-radius:4px;background:#3a3a3c;overflow:hidden;margin-top:10px}.bar i{display:block;height:100%;background:var(--gold);transition:width .3s}
 .err{color:var(--warn);min-height:1.5em;margin-top:16px}
-@media(max-width:560px){.s{grid-template-columns:1fr}.a{justify-content:flex-start;margin-top:8px}}
+h2{font-size:15px;font-weight:600;color:var(--dim);margin:36px 0 10px;padding-left:22px}
+#places:not(:empty){background:var(--up);border-radius:18px;padding:6px 22px}.p{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:4px 16px;align-items:center;padding:14px 0}.p+.p{border-top:1px solid var(--hi)}
+.p b{font-weight:600}.p span{color:var(--dim);overflow-wrap:anywhere}.p .warn{color:var(--warn)}.p button,.more{padding:6px 14px;font-size:14px}.more{background:none;color:var(--dim);margin-left:10px}.more:hover{color:var(--ink)}
+@media(max-width:560px){.p{grid-template-columns:1fr}.s{grid-template-columns:1fr}.a{justify-content:flex-start;margin-top:8px}}
 @media(prefers-reduced-motion:reduce){.bar i{transition:none}}
-</style></head><body><main><h1>选片台</h1><div id="list"></div><div class="err" id="err" role="alert"></div></main>
+</style></head><body><main><h1>选片台</h1><div id="list"></div><button class="more" data-pick="source">从其他文件夹导入…</button><h2 id="ph" hidden>存到哪里</h2><div id="places"></div><div class="err" id="err" role="alert"></div></main>
 <script>
 const $=s=>document.querySelector(s), esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const T={card:s=>['存储卡 '+s.name,'按时间看照片、打标签，再备份到备份盘',[['开始初筛','go']]],
+const PICKT={archive:'选备份盘，或者盘里的一个文件夹。原片会放进里面的「相机原片」',"photo-fine":'选待修图放在哪里',video:'选待剪辑放在哪里',source:'选要导入的文件夹'};
+async function pickFolder(kind,start){
+  const h=window.webkit&&webkit.messageHandlers&&webkit.messageHandlers.pick;
+  return h?h.postMessage({title:PICKT[kind],start:start||'/'}):prompt(PICKT[kind]+'（填完整路径）',start||'');
+}
+const T={folder:s=>['文件夹 '+s.name,'和存储卡一样：先初筛，再备份到备份盘',[['开始初筛','go'],['移除','forget']]],
+  card:s=>['存储卡 '+s.name,'按时间看照片、打标签，再备份到备份盘',[['开始初筛','go']]],
   archive:s=>['备份盘 '+s.name,'从备份过的照片里挑作品，放进待修图',[['打开','go'],['检查新文件','scan']]],
   trial:()=>['试用','四张照片、两段视频的副本，全在试用文件夹里，随便点',[['打开','go'],['重新开始','reset']]]};
-let list=[], going=false, last='';
+let list=[], places=[], going=false, last='', lastP='';
+const size=b=>b>=1e12?(b/1e12).toFixed(1)+' TB':Math.round(b/1e9)+' GB', nice=p=>p.replace(/^\/Users\/[^/]+/,'~').replace(/^\/Volumes\//,'');
+function drawPlaces(busy){
+  const html=places.map(p=>`<div class="p"><b>${p.name}</b><span>${p.offline&&!p.custom?'<span class="warn">没找到。插上备份盘，或者选一个位置</span>':`${esc(nice(p.path))}${p.offline?'　<span class="warn">这块盘没插着</span>':`　剩 ${size(p.free)}`}`}</span>
+    <div class="a">${p.custom?`<button data-reset="${p.kind}" ${busy?'disabled':''}>恢复默认</button>`:''}<button data-pick="${p.kind}" ${busy?'disabled':''}>更换…</button></div></div>`).join('');
+  if(html!==lastP){ $('#places').innerHTML=lastP=html; $('#ph').hidden=!html; }
+  document.querySelector('.more').disabled=busy;
+}
+async function setPlace(kind,path){
+  const slow=setTimeout(()=>$('#err').textContent='正在读取这个位置。如果系统弹出窗口问能不能访问，点「允许」。',1500);
+  const r=await (await fetch('/api/place',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,path})})).json();
+  clearTimeout(slow); $('#err').textContent=r.ok?'':'没换：'+r.error;
+  lastP=''; await refresh();
+}
+async function refresh(){ const r=await (await fetch('/api/sources')).json(); list=r.sources; places=r.places; draw(r.open,r.busy); drawPlaces(!!(r.open.running||r.open.video||r.busy)); return r; }
 function draw(st,busy){
   const run=st.running, html=(list.some(s=>s.kind==='card')?'':'<div class="s none">插上存储卡，就会出现在这里。</div>')+list.map((s,i)=>{const [n,d,b]=T[s.kind](s), me=run&&st.path===s.path;
     return `<div class="s"><div><b>${esc(n)}</b><p>${me?(st.total?`正在读取照片 ${st.n} / ${st.total}`:'正在读取…'):d}</p></div>
@@ -28,13 +51,17 @@ function draw(st,busy){
   if(html!==last){ $('#list').innerHTML=last=html; }
 }
 async function tick(){
-  try{ const r=await (await fetch('/api/sources')).json(); list=r.sources; draw(r.open,r.busy);
+  try{ const r=await refresh();
     if(going&&!r.open.running){ going=false; if(r.open.error) $('#err').textContent='没打开：'+r.open.error; else { location.href='/'; return; } }
     if(r.open.running) going=true;
   }catch(e){ $('#err').textContent='选片台停了，关掉重新打开。'; }
   setTimeout(tick,going?300:1500);
 }
-document.addEventListener('click',async e=>{ const b=e.target.closest('button'); if(!b) return; const s=list[b.dataset.i]; $('#err').textContent='';
+document.addEventListener('click',async e=>{ const b=e.target.closest('button'); if(!b) return; $('#err').textContent='';
+  if(b.dataset.reset) return setPlace(b.dataset.reset,null);
+  if(b.dataset.pick){ const k=b.dataset.pick, p=await pickFolder(k,(places.find(x=>x.kind===k)||{}).path); if(p) setPlace(k,p); return; }
+  if(b.dataset.a==='forget') return setPlace('source',null);
+  const s=list[b.dataset.i];
   document.querySelectorAll('button').forEach(x=>x.disabled=true); last='';
   const r=await (await fetch('/api/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:s.path,scan:b.dataset.a==='scan',reset:b.dataset.a==='reset'})})).json();
   if(r.ok) going=true; else $('#err').textContent=r.error; });

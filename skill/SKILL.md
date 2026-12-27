@@ -10,7 +10,7 @@ description: Use when the user wants to import a camera SD card into an archive 
 
 ## Mac 上的流程（现在的主线，不需要 Claude 在场）
 
-打开应用「选片台」（没有就运行 `tool/mac/app/build.sh`）→ 选存储卡 → 回答时区 → 初筛（1 / 2 / 3 = 人 / 物 / 景）→「备份初筛」→「开始精筛」→「放进待修图」。细节见 README「在 Mac 上用」。
+打开应用「选片台」（没有就运行 `tool/mac/app/build.sh`）→ 选存储卡（或「从其他文件夹导入…」）→ 回答时区 → 初筛（1 / 2 / 3 = 人 / 物 / 景）→「备份初筛」→「开始精筛」→「放进待修图」。存到哪里在首页「存到哪里」或各个面板的「更换…」里改。细节见 README「在 Mac 上用」。
 
 - 相机时区和当地不一样时，相机日期可能差一天，日期一定要换算后再归档。
 - 这台 Mac 能写归档盘（第三方 NTFS 驱动）。`F_NOCACHE` 挡不住这个驱动的缓存，重读前要先 `msync(MS_INVALIDATE)`；真读硬盘约 95 MB/s，明显更快就是读到了缓存。

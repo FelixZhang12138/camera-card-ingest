@@ -95,6 +95,7 @@ button:disabled{opacity:.45;cursor:default}
 .box{background:var(--panel);border-radius:18px;width:min(820px,100%);max-height:100%;display:flex;flex-direction:column}
 .box h2{font-size:20px;letter-spacing:-.01em;margin:0;padding:22px 24px 4px}
 .box .sub{color:var(--dim);margin:0;padding:0 24px 14px;overflow-wrap:anywhere}
+.box .to{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:0 24px 16px}.box .to b{overflow-wrap:anywhere;font-weight:500}.box .to span{color:var(--dim)}
 .box .body{overflow:auto;padding:0 24px;border-top:1px solid var(--line)}
 .box .foot{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;padding:16px 24px 20px;border-top:1px solid var(--line)}
 .pday{display:grid;grid-template-columns:6.5em 12em 1fr;gap:4px 14px;align-items:start;padding:12px 0;border-bottom:1px solid var(--line)}
@@ -404,7 +405,7 @@ function renderRail(){
   }
   const el=$('#rail [aria-current=true]'); if(el) el.scrollIntoView({block:'nearest'});
 }
-function gb(b){return b>0&&b<107374182?Math.max(1,Math.round(b/1048576))+' MB':(b/1073741824).toFixed(1)+' GB';}
+function gb(b){return b>=1e12?(b/1e12).toFixed(1)+' TB':b>0&&b<107374182?Math.max(1,Math.round(b/1048576))+' MB':(b/1073741824).toFixed(1)+' GB';}
 function renderStat(){
   if(tab==='video'){
     const cs=visibleClips(), all=allCamClips();
@@ -692,6 +693,21 @@ async function goSource(to,day){
   location.hash=to==='archive'&&day?'fine='+day:''; location.reload();
 }
 
+// ---------- 存储位置：备份盘、待修图、待剪辑都能换
+const PICKT={archive:'选备份盘，或者盘里的一个文件夹。原片会放进里面的「相机原片」',"photo-fine":'选待修图放在哪里',video:'选待剪辑放在哪里',source:'选要导入的文件夹'};
+async function pickFolder(kind,start){
+  const h=window.webkit&&webkit.messageHandlers&&webkit.messageHandlers.pick;
+  return h?h.postMessage({title:PICKT[kind],start:start||'/'}):prompt(PICKT[kind]+'（填完整路径）',start||'');
+}
+let perr='';
+const nice=p=>String(p||'').replace(/^\/Users\/[^/]+/,'~').replace(/^\/Volumes\//,'');
+function toHTML(kind,path,free){ return `<div class="to"><span>存到</span><b>${esc(nice(path))}</b>${free!=null?`<span>剩 ${gb(free)}</span>`:''}${isMac?`<button data-place="${kind}" data-at="${esc(path||'')}">更换…</button>`:''}${perr?`<span class="warn" style="flex:1 1 100%">没换：${esc(perr)}</span>`:''}</div>`; }
+async function changePlace(b,again){
+  const kind=b.dataset.place, p=await pickFolder(kind,b.dataset.at||(info.trial?info.photos:'')); if(!p) return;
+  try{ const r=await (await post('/api/place',{kind,path:p,root:info.photos})).json(); perr=r.ok?'':r.error; }catch(e){ perr='选片台停了'; }
+  await again(); perr=''; renderRail();
+}
+
 // ---------- 备份初筛：复制到备份盘，再从卡和硬盘各重读一遍
 let bak=null, bjob=null, bsel=null;
 function markBak(){ bakDays={}; ((bak&&bak.keep)||[]).forEach(d=>{ if(d.files&&d.ok===d.files&&d.moved) bakDays[d.date]=d.shots; }); }
@@ -714,16 +730,16 @@ function drawBak(){
     B.innerHTML=H+`<p class="sub">别拔卡和硬盘。中途断了也没关系，再点一次会接着做。</p><div class="foot"><div class="pbar"><i style="width:${bjob.total?100*bjob.done/bjob.total:0}%"></i></div>
       <span>${ph}</span><span class="spacer"></span><span style="color:var(--dim)">${bjob.n||0} / ${bjob.files||'…'}　${esc(bjob.name||'')}</span></div>`; return; }
   if(bak.question){ B.innerHTML=H+`<p class="sub">备份按日期放文件夹，先定好日期怎么算。</p><div class="foot">${tzHTML(bak.question)}<span class="spacer"></span>${close}</div>`; return; }
-  if(!bak.archive){ B.innerHTML=H+`<p class="sub">没找到备份盘。插上后点「再找一次」。选好的照片都已经保存。</p><div class="foot"><button class="go" data-b="again">再找一次</button>${close}</div>`; return; }
+  if(!bak.archive){ B.innerHTML=H+`<p class="sub">${bak.lost?`备份盘「${esc(bak.lost)}」没插着，或者里面的「相机原片」不见了`:'没找到备份盘'}。插上后点「再找一次」，或者换一个位置。选好的照片都已经保存。</p>${perr?`<p class="sub warn">没换：${esc(perr)}</p>`:''}<div class="foot"><button data-place="archive">选备份位置…</button><button class="go" data-b="again">再找一次</button>${close}</div>`; return; }
   const days=bak.keep.filter(d=>d.shots), sel=days.filter(d=>bsel.has(d.date)), sum=(l,k)=>l.reduce((a,d)=>a+d[k],0), bytes=sum(sel,'bytes'), low=bytes>bak.free;
   const vids=(bak.video||[]).filter(d=>d.todo), rest=bak.rest.filter(d=>d.todo), c=bak.card, done=Object.keys(bakDays).sort();
   let msg='';
   if(bjob) msg=bjob.error?`<span class="line warn">停下了：${esc(bjob.error)}。已经复制的不会丢，再点一次会接着做。</span>`:
     `<span class="line good">校验一致 ${bjob.ok} 个文件${bjob.copied<bjob.ok?`，其中 ${bjob.ok-bjob.copied} 个本来就在备份盘`:''}。</span>`+
     ((bjob.bad||[]).length?`<span class="line warn">有 ${bjob.bad.length} 个没备份好：${bjob.bad.slice(0,3).map(x=>esc(x.rel.split('/').pop()+'（'+x.why+'）')).join('、')}${bjob.bad.length>3?'…':''}。再点一次会重试。</span>`:'');
-  const card=c.safe?'<span class="good">卡上的照片和视频都备份好了，可以在相机里格式化。</span>':
-    `还不能格式化：${[c.left?`${c.left} 个照片文件没备份`:'',c.had?`${c.had} 个以前导入过，这次没重新核对`:'',c.videosLeft?`${c.videosLeft} 段视频没备份`:''].filter(Boolean).join('，')||'只看了卡里的一个文件夹'}。`;
-  B.innerHTML=H+`<p class="sub">初筛留下的照片（RAW 和 JPG）复制到 ${esc(bak.archive)}/照片，再逐个校验。</p>
+  const card=c.safe?`<span class="good">${bak.picked?'这个文件夹里的照片和视频都备份好了。':'卡上的照片和视频都备份好了，可以在相机里格式化。'}</span>`:
+    `${bak.picked?'还没备份完':'还不能格式化'}：${[c.left?`${c.left} 个照片文件没备份`:'',c.had?`${c.had} 个以前导入过，这次没重新核对`:'',c.videosLeft?`${c.videosLeft} 段视频没备份`:''].filter(Boolean).join('，')||'只看了卡里的一个文件夹'}。`;
+  B.innerHTML=H+`<p class="sub">初筛留下的照片（RAW 和 JPG）按日期复制到备份盘，再逐个校验。</p>${toHTML('archive',bak.archive,bak.free)}
     <div class="body">${days.length?days.map(d=>{const u=untagged(d.date), full=d.ok===d.files&&d.moved; return `<label class="bday"><input type="checkbox" data-bd="${d.date}" ${bsel.has(d.date)?'checked':''} ${full?'disabled':''}>
       <b>${dayName(d.date).replace('<small>',' <small style="color:var(--dim);font-weight:400;font-size:12px">')}</b><span>${d.shots} 张${themeOf(d.date)?` <span style="color:var(--gold)">${esc(themeOf(d.date))}</span>`:''}</span>
       <span class="r">${full?'<span class="good">已备份</span>':[d.unseen?`<span class="warn">还有 ${d.unseen} 组没看</span>`:'',u?`${u} 张没标签`:'',d.missing?`<span class="warn">${d.missing} 个文件找不到</span>`:'',d.bytes?gb(d.bytes):d.had?'以前导入过，只核对':'继续上次的校验'].filter(Boolean).join('　')}</span></label>`;}).join('')
@@ -747,6 +763,7 @@ $('#bak').addEventListener('change',e=>{ const d=e.target.dataset.bd; if(!d) ret
 $('#bak').addEventListener('click',async e=>{
   if(e.target.id==='bak'){closeSheets(); return;}
   const b=e.target.closest('button'); if(!b) return; const a=b.dataset.b;
+  if(b.dataset.place) return changePlace(b,openBak);
   if(b.dataset.tz) return answerTime(b.dataset.tz,$('#bakBox'));
   if(a==='close') closeSheets(); else if(a==='again') openBak();
   else if(a==='fine') goSource('archive',(bjob&&bjob.day)||Object.keys(bakDays).sort().pop());
@@ -772,7 +789,7 @@ function drawPrep(){
   const B=$('#prepBox'); if(!$('#prep').classList.contains('on')) return;
   const close='<button data-p="close">关闭</button>';
   if(!plan){ B.innerHTML=`<h2>放进待修图</h2><p class="sub">正在核对待修图文件夹…</p>`; return; }
-  if(plan.error){ B.innerHTML=`<h2>放进待修图</h2><p class="sub warn">${esc(plan.error)}</p><div class="foot">${close}</div>`; return; }
+  if(plan.error){ B.innerHTML=`<h2>放进待修图</h2><p class="sub warn">${esc(plan.error)}${perr?`<br>没换：${esc(perr)}`:''}</p><div class="foot"><button data-place="photo-fine">换一个位置…</button>${close}</div>`; return; }
   const busy=job&&job.running, mv=plan.days.filter(d=>prepMove.has(d.date)).reduce((a,d)=>a+Object.values(d.move).reduce((x,y)=>x+y,0),0), n=plan.copy+mv, low=plan.free!==null&&plan.bytes>plan.free;
   const days=[...plan.days].sort((a,b)=>{const w=d=>Object.keys(d.copy).length?0:Object.keys(d.move).length?1:2; return w(a)-w(b)||(a.date<b.date?-1:1);});
   let foot;
@@ -781,13 +798,14 @@ function drawPrep(){
         `完成：复制 ${job.copied} 张${job.copied?'，逐张重读校验一致':''}${job.moved?`，移动 ${job.moved} 张`:''}${job.skipped?`，已经在了 ${job.skipped} 张`:''}。${(job.missing||[]).length?`<span class="warn">有 ${job.missing.length} 张找不到原片（硬盘插着吗？）</span>`:''}${(job.bad||[]).length?`<span class="warn">有 ${job.bad.length} 张复制后和原片不一致，副本已删掉，再点一次会重试。</span>`:''}`}${job.draft?` 正在给非人像出初稿：<a href="/drafts#${encodeURIComponent(job.draft)}" style="color:var(--gold)">去看初稿</a>`:''}</span>`:''}
       ${plan.move?`<span class="lab" style="flex:1 1 100%;color:var(--dim)">挪的是待修图里的副本，不动原片。已经导入像素蛋糕的那天先别勾，它可能会找不到原来的文件。</span>`:''}
       <button class="go" data-p="go" ${n&&!low?'':'disabled'}>${n?[plan.copy?`复制 ${plan.copy} 张（${gb(plan.bytes)}）`:'',mv?`移动 ${mv} 张`:''].filter(Boolean).join('，'):'没有新的要复制'}</button>
+      ${plan.gone&&!busy?`<button data-p="again" title="以前复制过、现在不在这个文件夹里的，再复制一份">以前的 ${plan.gone} 张也复制到这里</button>`:''}
       <button data-p="open">打开待修图文件夹</button><span class="spacer"></span>${close}`;
-  B.innerHTML=`<h2>放进待修图</h2><p class="sub">加了 ★ 的会按「主题 / 标签」放进 ${esc(plan.dest)}。主题不填就用日期；几天填同一个主题，会放进同一个文件夹；想在里面再分天，就写成「旅行/Day1」。</p>
+  B.innerHTML=`<h2>放进待修图</h2><p class="sub">加了 ★ 的会按「主题 / 标签」分文件夹。主题不填就用日期；几天填同一个主题，会放进同一个文件夹；想在里面再分天，就写成「旅行/Day1」。</p>${toHTML('photo-fine',plan.dest,plan.free)}
     <div class="body">${days.length?days.map(d=>`<div class="pday"><span class="d">${esc(d.date)}</span>
       <input type="text" list="themeList" maxlength="80" data-td="${esc(d.date)}" value="${esc(themeOf(d.date))}" placeholder="${esc(d.date)}" aria-label="${esc(d.date)} 的主题" ${busy?'disabled':''}>
       <div>${Object.keys(d.copy).length?`<div class="chips">${chips(d.copy)}</div>`:''}
         ${Object.keys(d.move).length?`<label class="mvl"><input type="checkbox" data-mv="${esc(d.date)}" ${prepMove.has(d.date)?'checked':''} ${busy?'disabled':''}><span class="chips note">以前复制过，还在旧位置，挪进新文件夹：${chips(d.move)}</span></label>`:''}
-        ${d.done?`<div class="chips note">${d.done} 张已在文件夹里</div>`:''}${d.gone?`<div class="chips note">${d.gone} 张以前复制过，现在不在了，不再复制</div>`:''}</div></div>`).join('')
+        ${d.done?`<div class="chips note">${d.done} 张已在文件夹里</div>`:''}${d.gone?`<div class="chips note">${d.gone} 张以前复制过，现在不在这个文件夹里</div>`:''}</div></div>`).join('')
       :'<p class="empty">还没有加 ★ 的照片。先到「精筛」里挑。</p>'}</div>
     <div class="foot">${foot}</div>`;
 }
@@ -804,13 +822,14 @@ function drawVid(){
   const B=$('#prepBox'), close='<button data-p="close">关闭</button>', H='<h2>放进待剪辑</h2>', p=vplan, j=vjob; if(!$('#prep').classList.contains('on')) return;
   if(j&&j.running){ B.innerHTML=H+`<div class="foot"><div class="pbar"><i style="width:${j.total?100*j.n/j.total:0}%"></i></div><span>正在复制并校验 ${j.n} / ${j.total||'…'}　${esc(j.name||'')}</span></div>`; return; }
   if(!p){ B.innerHTML=H+'<p class="sub">正在核对…</p>'; return; }
-  if(p.error){ B.innerHTML=H+`<p class="sub warn">${esc(p.error)}</p><div class="foot">${close}</div>`; return; }
+  if(p.error){ B.innerHTML=H+`<p class="sub warn">${esc(p.error)}${perr?`<br>没换：${esc(perr)}`:''}</p><div class="foot"><button data-place="video">换一个位置…</button>${close}</div>`; return; }
   const n=p.ids.length, low=p.bytes>p.free, bad=j?(j.missing||[]).length+(j.bad||[]).length:0;
-  B.innerHTML=H+`<p class="sub">加了 ★ 的视频按日期复制到 ${esc(p.dest)}，原片不动。</p>
+  B.innerHTML=H+`<p class="sub">加了 ★ 的视频按日期复制，原片不动。</p>${toHTML('video',p.dest,p.free)}
     <div class="body">${n?Object.entries(p.days).map(([d,c])=>`<div class="pday"><span class="d">${esc(d)}</span><span class="d">${c} 段</span></div>`).join(''):`<p class="empty">${p.done?`${p.done} 段都已经复制过了。`:'还没有加 ★ 的视频。先在「精筛」里挑。'}</p>`}</div>
     <div class="foot">${j?`<span class="${j.error||bad?'warn':''}" style="flex:1 1 100%">${j.error?'中断了：'+esc(j.error)+'。再点一次会接着来。':`完成：复制 ${j.copied} 段${j.copied?'，重读校验一致':''}${j.skipped?`，已经在了 ${j.skipped} 段`:''}。${bad?`有 ${bad} 段没复制好，再点一次会重试。`:''}`}</span>`:''}
       ${low?`<span class="warn" style="flex:1 1 100%">空间不够：要 ${gb(p.bytes)}，只剩 ${gb(p.free)}。</span>`:''}
       <button class="go" data-p="vgo" ${n&&!low?'':'disabled'}>${n?`复制 ${n} 段（${gb(p.bytes)}）`:'没有新的要复制'}</button>
+      ${p.gone?`<button data-p="vagain" title="以前复制过、现在不在这个文件夹里的，再复制一份">以前的 ${p.gone} 段也复制到这里</button>`:''}
       <button data-p="vopen">打开待剪辑文件夹</button><span class="spacer"></span>${close}</div>`;
 }
 async function pollVid(){
@@ -829,14 +848,15 @@ $('#prep').addEventListener('change',async e=>{
 $('#prep').addEventListener('click',async e=>{
   if(e.target.id==='prep'){closeSheets(); return;}
   const b=e.target.closest('button'); if(!b) return;
+  if(b.dataset.place) return b.dataset.place==='video'?changePlace(b,openVid):changePlace(b,openPrep);
   if(b.dataset.p==='close') closeSheets();
   if(b.dataset.p==='open') post('/api/reveal');
   if(b.dataset.p==='vopen') post('/api/reveal',{kind:'video'});
-  if(b.dataset.p==='vgo'){ b.disabled=true;
-    try{ await flush(); const r=await (await post('/api/vexport')).json(); if(!r.ok) throw 0; vjob={running:true,n:0,total:0}; drawVid(); pollVid(); }
+  if(b.dataset.p==='vgo'||b.dataset.p==='vagain'){ b.disabled=true;
+    try{ await flush(); const r=await (await post('/api/vexport',{again:b.dataset.p==='vagain'})).json(); if(!r.ok) throw 0; vjob={running:true,n:0,total:0}; drawVid(); pollVid(); }
     catch(err){ vjob={running:false,error:'没能开始'}; drawVid(); } }
-  if(b.dataset.p==='go'){ b.disabled=true;
-    try{ await flush(); await post('/api/apply',{move:[...prepMove]}); job={running:true,n:0,total:0}; prepMove=new Set(); drawPrep(); pollJob(); }
+  if(b.dataset.p==='go'||b.dataset.p==='again'){ b.disabled=true;
+    try{ await flush(); await post('/api/apply',{move:[...prepMove],again:b.dataset.p==='again'}); job={running:true,n:0,total:0}; prepMove=new Set(); drawPrep(); pollJob(); }
     catch(err){ job={running:false,error:'连不上选片窗口'}; drawPrep(); } }
 });
 function closeSheets(){ document.querySelectorAll('.sheet').forEach(x=>x.classList.remove('on')); render(); }

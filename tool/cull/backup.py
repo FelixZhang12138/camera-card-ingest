@@ -1,7 +1,7 @@
 """初筛后的备份：把卡上的照片复制到备份盘，再从卡和硬盘各重读一遍比对 MD5。
 
 只读卡；备份盘只新增文件。留下的 → 照片/<年>/<日期>/，没留下的 → _初筛未保留/<日期>/，视频 → 视频/<年>/<日期>/。
-账本（state/backup.json）记着每个文件到了哪一步，中断后接着来。只用标准库。
+账本（state/backup-<盘>.json，每块备份盘一份）记着每个文件到了哪一步，中断后接着来。只用标准库。
 """
 import csv
 import ctypes
@@ -123,6 +123,25 @@ def _imported(archive):
     return out
 
 
+identity = os.path.abspath      # 认盘用；cull.py 会换成带卷 UUID 的
+
+
+def _ledger_path(state, archive):
+    return os.path.join(state, 'backup-%s.json' % hashlib.md5(identity(archive).encode('utf-8')).hexdigest()[:10])
+
+
+def _ledger(state, archive):
+    """这张卡在这块备份盘上的账本。每块盘各记各的：在甲盘校验过，不等于乙盘也有。
+    以前只有一份 backup.json，没记是哪块盘：盘上的导入记录里也写着「一致」的才算这块盘的。"""
+    p = _ledger_path(state, archive)
+    if os.path.exists(p):
+        return _read(p, {})
+    legacy = _read(os.path.join(state, 'backup.json'), {})
+    old = _imported(archive) if legacy else {}
+    return {k: e for k, e in legacy.items()
+            if e['state'] == 'ok' and e['dst'] in old.get((os.path.basename(e['dst']).lower(), e['stamp'][0]), [])}
+
+
 def _size(path):
     try:
         return os.path.getsize(path)
@@ -137,7 +156,7 @@ def _stamp(st):
 def plan(root, state, archive, index, picks, kind='keep'):
     """kind='keep' 留下的；'rest' 看过但没留下的，以及读不出预览、网页里看不到的。不动任何文件。
     返回 {'days': {日期: [镜头…]}, 'unseen': {日期: 组数}}，镜头 = {'id','date','error','files':[{rel,size,stamp,state,…}]}"""
-    led = _read(os.path.join(state, 'backup.json'), {})
+    led = _ledger(state, archive)
     old = _imported(archive)
     kept, seen = picks.get('shots', {}), set()
     unseen = {}
@@ -161,7 +180,7 @@ def plan(root, state, archive, index, picks, kind='keep'):
 
 def plan_videos(root, state, archive, clips):
     """clips = [{'id','date','name','files':[(卡上位置, {'stem':C0001,'sub':'代理'或''})…]}]，第一个文件是视频本身。"""
-    led, old = _read(os.path.join(state, 'backup.json'), {}), _imported(archive)
+    led, old = _ledger(state, archive), _imported(archive)
     days = {}
     for c in clips:
         days.setdefault(c['date'], []).append(dict(c, error=False, files=_files(root, archive, led, old, c['files'], 'video')))
@@ -216,7 +235,7 @@ def summary(p):
 
 def card_status(root, state, archive):
     """整张卡：校验过的、以前导入过的、还没备份的照片和视频。只有照片全部校验过、也没有漏掉的视频，才能说可以格式化。"""
-    led, old = _read(os.path.join(state, 'backup.json'), {}), _imported(archive) if archive else {}
+    led, old = (_ledger(state, archive), _imported(archive)) if archive else ({}, {})
     r = {'photos': 0, 'ok': 0, 'had': 0, 'left': 0, 'videos': 0, 'videosLeft': 0}
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if not x.startswith('.') and x not in ('SUB', 'THMBNL')]
@@ -280,8 +299,8 @@ def _choose(root, archive, folder, files, half=()):
 def run(p, days=None, label='', progress=None, note=''):
     """执行计划里选中的日期。返回 {'copied','ok','bad':[…],'record','shots':[已经全部校验过的镜头…]}。"""
     root, archive, kind = p['root'], p['archive'], p['kind']
-    lpath = os.path.join(p['state'], 'backup.json')
-    led = _read(lpath, {})
+    lpath = _ledger_path(p['state'], archive)
+    led = _ledger(p['state'], archive)
     base = os.path.join(archive, {'keep': KEEP_DIR, 'rest': REST_DIR, 'video': VIDEO_DIR}[kind])
     shots = [s for d, ss in p['days'].items() if days is None or d in days for s in ss]
     work = [s for s in shots if any(f['state'] != 'ok' for f in s['files'])]
@@ -405,9 +424,9 @@ def run(p, days=None, label='', progress=None, note=''):
             'shots': [s for s in shots if s['files'] and all(f['state'] == 'ok' for f in s['files'])]}
 
 
-def mark_transferred(state, rels):
-    path = os.path.join(state, 'backup.json')
-    led = _read(path, {})
+def mark_transferred(state, archive, rels):
+    path = _ledger_path(state, archive)
+    led = _ledger(state, archive)
     for r in rels:
         if r in led:
             led[r]['transferred'] = True

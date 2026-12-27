@@ -113,7 +113,7 @@ class Copy(Base):
 
     def test_imported_before_under_other_date(self):
         backup.run(self.plan())
-        os.remove(os.path.join(self.state, 'backup.json'))
+        os.remove(backup._ledger_path(self.state, self.arc))
         idx = self.index()
         for s in idx['shots']:
             s['date'] = '2026-12-24'
@@ -125,7 +125,7 @@ class Copy(Base):
 
     def test_same_name_and_size_but_another_photo(self):
         backup.run(self.plan())
-        os.remove(os.path.join(self.state, 'backup.json'))
+        os.remove(backup._ledger_path(self.state, self.arc))
         put(os.path.join(self.card, 'DCIM/101/A1.ARW'), b'other!' * 1000)
         r = backup.run(self.plan())
         self.assertEqual((r['ok'], r['bad']), (3, []))
@@ -166,7 +166,7 @@ class Video(Base):
         self.assertEqual([x for x in self.tree() if x.startswith('视频')], [d + 'C0001.MP4', d + 'C0001M01.XML', d + '代理/C0001S03.MP4'])
         self.assertTrue(backup.card_status(self.card, self.state, self.arc)['safe'])
         self.assertEqual(backup.summary(self.vplan())[0]['todo'], 0)
-        os.remove(os.path.join(self.state, 'backup.json'))      # 只剩导入记录也认得
+        os.remove(backup._ledger_path(self.state, self.arc))      # 只剩导入记录也认得
         self.assertEqual(backup.summary(self.vplan())[0]['had'], 3)
 
     def test_second_card_same_name_stays_matched(self):
@@ -209,6 +209,86 @@ class Video(Base):
         self.assertEqual(cull.run_vexport(videos, dest)['copied'], 1)
         self.assertEqual(open(os.path.join(dest, '2026-12-25/Sony_C0001.MP4'), 'rb').read(), b'v' * 5000)
         self.assertEqual(cull.plan_vexport(videos, dest)['ids'], [])
+
+
+class Places(Base):
+    """自己选存储位置。"""
+    def setUp(self):
+        super().setUp()
+        self.other = os.path.join(TMP, 'other')
+        os.makedirs(self.other)
+
+    def test_other_disk_is_not_trusted(self):
+        for k in ('keep', 'rest'):
+            backup.run(self.plan(k))
+        a, b = self.arc, os.path.join(self.other, '相机原片')
+        shutil.copytree(a, b)
+        shutil.rmtree(os.path.join(b, '_导入记录'))        # 同名同大小的文件都在，但没在这块盘上校验过
+        self.assertTrue(backup.card_status(self.card, self.state, a)['safe'])
+        self.assertFalse(backup.card_status(self.card, self.state, b)['safe'])
+        self.arc = b
+        for k in ('keep', 'rest'):
+            r = backup.run(self.plan(k))
+            self.assertEqual((r['copied'], r['bad']), (0, []))
+        self.assertTrue(backup.card_status(self.card, self.state, b)['safe'])
+        self.assertTrue(backup.card_status(self.card, self.state, a)['safe'])     # 换回来还认得
+
+    def test_old_single_ledger(self):
+        backup.run(self.plan())
+        new = backup._ledger_path(self.state, self.arc)
+        os.rename(new, os.path.join(self.state, 'backup.json'))
+        self.assertEqual(backup.card_status(self.card, self.state, self.arc)['ok'], 3)
+        b = os.path.join(self.other, '相机原片')
+        shutil.copytree(self.photos, os.path.join(b, '照片'))
+        self.assertEqual(backup.card_status(self.card, self.state, b)['ok'], 0)
+
+    def test_choose_and_reset(self):
+        put(os.path.join(self.other, 'x.txt'), b'x')
+        for k, sub in (('archive', '相机原片'), ('photo-fine', '待修图'), ('video', '待剪辑')):
+            cull.set_place(k, self.other)
+            self.assertEqual(cull.place(k), {'path': os.path.join(self.other, sub), 'custom': True, 'offline': False})
+        self.assertEqual(cull._find_archive(), os.path.join(self.other, '相机原片'))
+        cull.set_place('archive', os.path.join(self.other, '相机原片'))      # 再选一次不会越套越深
+        self.assertEqual(cull._find_archive(), os.path.join(self.other, '相机原片'))
+        cull.set_place('archive', None)
+        self.assertEqual(cull._find_archive(), self.arc)
+
+    def test_refused(self):
+        ro = os.path.join(TMP, 'ro')
+        os.makedirs(ro)
+        os.chmod(ro, 0o500)
+        for k, p in (('archive', self.card), ('photo-fine', os.path.join(self.card, 'DCIM/101')), ('photo-fine', self.photos),
+                     ('video', os.path.join(TMP, 'none')), ('archive', ro), ('source', os.path.expanduser('~')), ('source', self.arc),
+                     ('source', os.path.dirname(self.arc))):
+            with self.assertRaises(ValueError, msg=(k, p)):
+                cull.set_place(k, p)
+        self.assertFalse(cull.place('archive')['custom'])
+        with self.assertRaises(ValueError):
+            cull.set_place('archive', self.other, trial=True)
+
+    def test_unplugged_disk_never_falls_back(self):
+        cull.write_json(cull.settings_path(''), {'places': {k: {'path': '/Volumes/没有这块盘/x', 'vol': 'U'} for k in ('archive', 'photo-fine')}})
+        self.assertTrue(cull.place('archive')['offline'])
+        with self.assertRaisesRegex(OSError, '没有这块盘'):
+            cull.ready_dest('photo-fine', self.card)
+
+    def test_picked_folder_is_a_source(self):
+        put(os.path.join(self.other, 'P1.JPG'), b'p' * 100)
+        self.assertFalse(cull.is_card(self.other))
+        cull.set_place('source', self.other)
+        self.assertTrue(cull.is_card(self.other))
+        self.assertIn(('folder', self.other), [(s['kind'], s['path']) for s in cull.sources()])
+        with self.assertRaises(ValueError):
+            cull.set_place('photo-fine', self.other)
+
+    def test_copy_again_to_new_place(self):
+        one, two = os.path.join(TMP, 'one'), os.path.join(TMP, 'two')
+        cull.run_apply(self.card, cull.plan_apply(self.card, one, fine=True), fine=True)
+        self.assertEqual(cull.plan_summary(cull.plan_apply(self.card, two, fine=True))['gone'], 1)
+        p = cull.plan_apply(self.card, two, fine=True, again=True)
+        self.assertEqual(cull.run_apply(self.card, p, fine=True)['copied'], 1)
+        p = cull.plan_summary(cull.plan_apply(self.card, two, fine=True, again=True))
+        self.assertEqual((p['done'], p['copy'], p['move']), (1, 0, 0))
 
 
 class Retouch(Base):
