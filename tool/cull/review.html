@@ -21,7 +21,6 @@ button:focus-visible,select:focus-visible,.tile:focus-visible,.date:focus-visibl
 .app{display:grid;grid-template-columns:212px minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);height:100vh}
 header{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 20px}
 .home{color:var(--text);text-decoration:none;font-weight:600;padding:6px 12px;margin-left:-10px;border-radius:99px;white-space:nowrap}.home:hover{background:var(--hi)}
-#trialTag{background:var(--gold);color:#111;border-radius:99px;padding:1px 10px;font-size:12px;font-weight:600}
 .seg{display:flex;background:var(--panel);border-radius:99px;padding:3px}
 .seg button{background:none;color:var(--dim);padding:4px 15px}
 .seg button:hover{color:var(--text)}
@@ -156,7 +155,6 @@ kbd{background:var(--hi);border-radius:5px;padding:1px 6px;font-family:inherit;f
 <div class="app">
   <header>
     <a class="home" href="/home" id="homeBtn">‹ 首页</a>
-    <span id="trialTag" style="display:none">试用</span>
     <div class="seg" role="group" aria-label="照片或视频">
       <button id="tabP" aria-pressed="true">照片</button>
       <button id="tabV" aria-pressed="false">视频</button>
@@ -268,7 +266,7 @@ function rotCurrent(ccw){
 
 async function load(){
   const j=async u=>{try{return await (await fetch(u)).json();}catch(e){return {};}};
-  info=await j('/api/info'); isMac=!!info.mac; if(info.trial) $('#trialTag').style.display='';
+  info=await j('/api/info'); isMac=!!info.mac;
   idx=await j('/api/index'); vidx=await j('/api/vindex');
   const p=await j('/api/picks'); if(p&&p.shots) picks=Object.assign(picks,p); picks.fine=picks.fine||{}; picks.themes=picks.themes||{};
   const st=await j('/api/settings'); if(st.categories) CATS=st.categories; else oldServer=true;
@@ -703,8 +701,8 @@ let perr='';
 const nice=p=>String(p||'').replace(/^\/Users\/[^/]+/,'~').replace(/^\/Volumes\//,'');
 function toHTML(kind,path,free){ return `<div class="to"><span>存到</span><b>${esc(nice(path))}</b>${free!=null?`<span>剩 ${gb(free)}</span>`:''}${isMac?`<button data-place="${kind}" data-at="${esc(path||'')}">更换…</button>`:''}${perr?`<span class="warn" style="flex:1 1 100%">没换：${esc(perr)}</span>`:''}</div>`; }
 async function changePlace(b,again){
-  const kind=b.dataset.place, p=await pickFolder(kind,b.dataset.at||(info.trial?info.photos:'')); if(!p) return;
-  try{ const r=await (await post('/api/place',{kind,path:p,root:info.photos})).json(); perr=r.ok?'':r.error; }catch(e){ perr='选片台停了'; }
+  const kind=b.dataset.place, p=await pickFolder(kind,b.dataset.at); if(!p) return;
+  try{ const r=await (await post('/api/place',{kind,path:p})).json(); perr=r.ok?'':r.error; }catch(e){ perr='选片台停了'; }
   await again(); perr=''; renderRail();
 }
 

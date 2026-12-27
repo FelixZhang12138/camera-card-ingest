@@ -263,8 +263,6 @@ class Places(Base):
             with self.assertRaises(ValueError, msg=(k, p)):
                 cull.set_place(k, p)
         self.assertFalse(cull.place('archive')['custom'])
-        with self.assertRaises(ValueError):
-            cull.set_place('archive', self.other, trial=True)
 
     def test_unplugged_disk_never_falls_back(self):
         cull.write_json(cull.settings_path(''), {'places': {k: {'path': '/Volumes/没有这块盘/x', 'vol': 'U'} for k in ('archive', 'photo-fine')}})

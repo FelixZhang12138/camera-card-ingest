@@ -27,8 +27,7 @@ async function pickFolder(kind,start){
 }
 const T={folder:s=>['文件夹 '+s.name,'和存储卡一样：先初筛，再备份到备份盘',[['开始初筛','go'],['移除','forget']]],
   card:s=>['存储卡 '+s.name,'按时间看照片、打标签，再备份到备份盘',[['开始初筛','go']]],
-  archive:s=>['备份盘 '+s.name,'从备份过的照片里挑作品，放进待修图',[['打开','go'],['检查新文件','scan']]],
-  trial:()=>['试用','四张照片、两段视频的副本，全在试用文件夹里，随便点',[['打开','go'],['重新开始','reset']]]};
+  archive:s=>['备份盘 '+s.name,'从备份过的照片里挑作品，放进待修图',[['打开','go'],['检查新文件','scan']]]};
 let list=[], places=[], going=false, last='', lastP='';
 const size=b=>b>=1e12?(b/1e12).toFixed(1)+' TB':Math.round(b/1e9)+' GB', nice=p=>p.replace(/^\/Users\/[^/]+/,'~').replace(/^\/Volumes\//,'');
 function drawPlaces(busy){
@@ -63,7 +62,7 @@ document.addEventListener('click',async e=>{ const b=e.target.closest('button');
   if(b.dataset.a==='forget') return setPlace('source',null);
   const s=list[b.dataset.i];
   document.querySelectorAll('button').forEach(x=>x.disabled=true); last='';
-  const r=await (await fetch('/api/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:s.path,scan:b.dataset.a==='scan',reset:b.dataset.a==='reset'})})).json();
+  const r=await (await fetch('/api/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:s.path,scan:b.dataset.a==='scan'})})).json();
   if(r.ok) going=true; else $('#err').textContent=r.error; });
 tick();
 </script></body></html>

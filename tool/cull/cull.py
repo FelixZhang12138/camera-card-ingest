@@ -62,10 +62,6 @@ TZ_RE = re.compile(r'^[+-]\d\d:\d\d$')
 DJI_RE = re.compile(r'^DJI_(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})', re.I)
 
 
-def in_trial(path):
-    return bool(path) and os.path.abspath(path).startswith(TRIAL + os.sep)
-
-
 def _auto_archive():
     """没有自己选过时的归档根目录（下面有 照片/ 视频/）：工具放在 <归档>/_工具/cull/ 时就是上两级；
     在 Mac 上从别处运行时，找 /Volumes/*/相机原片。"""
@@ -82,9 +78,6 @@ def _auto_archive():
     return here
 
 
-# 试用：几张照片的副本，备份盘、待修图、选片记录全在这一个文件夹里，和真的互不相干
-TRIAL = os.path.expanduser('~/Pictures/选片台/试用')
-TRIAL_CARD, TRIAL_ARCHIVE = os.path.join(TRIAL, '存储卡'), os.path.join(TRIAL, '备份盘', '相机原片')
 ARCHIVE = _auto_archive()
 DEF_PHOTOS = os.path.join(ARCHIVE, '照片')
 DEF_VIDEOS = os.path.join(ARCHIVE, '视频')
@@ -112,8 +105,6 @@ def state_dir(root, kind):
     """kind = WORK（照片）或 VWORK（视频）。Windows/Linux：<根目录>/<kind>（和以前一样）；
     macOS：~/Pictures/选片台/状态/<盘名 UUID>/<路径>/<kind>，从不写归档盘或 SD 卡。"""
     root = os.path.abspath(root)
-    if in_trial(root):
-        return os.path.join(TRIAL, '记录', os.path.relpath(root, TRIAL).replace(os.sep, '__'), kind)
     if STATE_OVERRIDE:
         return os.path.join(STATE_OVERRIDE, root.strip(os.sep).replace(os.sep, '__'), kind)
     if IS_MAC:
@@ -157,21 +148,16 @@ def _vol(mount):
         return ''
 
 
-def _places_file(trial):
-    return os.path.join(TRIAL, '记录', '位置.json') if trial else settings_path(HERE)
-
-
-def _saved_places(trial=False):
-    return (read_json(_places_file(trial), {}).get('places') or {}) if IS_MAC else {}
+def _saved_places():
+    return (read_json(settings_path(HERE), {}).get('places') or {}) if IS_MAC else {}
 
 
 def place(kind, root=None):
     """这一步存到哪里：{'path', 'custom' 自己选的, 'offline' 盘没插着}。盘改了名字也按 UUID 找回来；
     选过的盘没插着时绝不悄悄换成别的盘。"""
-    trial = in_trial(root)
-    got = _saved_places(trial).get(kind)
+    got = _saved_places().get(kind)
     if not got:
-        path = default_dest(kind, root) if kind != 'archive' else TRIAL_ARCHIVE if trial else _auto_archive()
+        path = default_dest(kind, root) if kind != 'archive' else _auto_archive()
         return {'path': path, 'custom': False, 'offline': kind == 'archive' and not os.path.isdir(os.path.join(path, '照片'))}
     path, uid = got['path'], got.get('vol')
     m = _mount(path)
@@ -216,18 +202,17 @@ def _within(a, b):
     return a.startswith(b)
 
 
-def set_place(kind, path, trial=False):
+def set_place(kind, path):
     """path=None：恢复默认。备份盘、待修图、待剪辑选中的如果是一整块盘或放了别的东西的文件夹，就在里面用同名的子文件夹，
     不和别的文件混在一起。不合适就抛 ValueError，什么都不改。"""
-    f = _places_file(trial)
-    saved = _saved_places(trial)
+    f = settings_path(HERE)
+    saved = _saved_places()
     if path is None:
         saved.pop(kind, None)
     else:
         path = os.path.abspath(path)
         if not os.path.isdir(path):
             raise ValueError('找不到这个文件夹')
-        root = TRIAL_CARD if trial else None
         if kind == 'source':
             if path in (os.sep, '/Volumes', '/Users', os.path.expanduser('~')):
                 raise ValueError('范围太大了，选放照片的那个文件夹')
@@ -243,12 +228,8 @@ def set_place(kind, path, trial=False):
             if not os.access(path, os.W_OK):
                 raise ValueError('这个位置只能读，不能写入')
             path = path if own else os.path.join(path, '相机原片' if kind == 'archive' else PLACES[kind])
-        if trial and not in_trial(path):
-            raise ValueError('试用时只能选「试用」文件夹里面的位置，免得和真的照片混在一起')
-        if not trial and _within(path, TRIAL):
-            raise ValueError('这是试用文件夹，点「重新开始」会清空，换一个位置')
-        at = {k: place(k, root)['path'] for k in ('archive', 'photo-fine', 'video')}
-        src = TRIAL_CARD if trial else (saved.get('source') or {}).get('path')
+        at = {k: place(k)['path'] for k in ('archive', 'photo-fine', 'video')}
+        src = (saved.get('source') or {}).get('path')
         if kind == 'source':
             src = path
         else:
@@ -1367,7 +1348,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(self._backup_info())
         if p == '/api/info':
             return self._send(200, json.dumps({'photos': self.proot, 'videos': self.vroot, 'mac': IS_MAC,
-                                               'trial': in_trial(self.proot), 'videoBusy': bool(Handler.open.get('video')), 'card': bool(IS_MAC and self.proot and is_card(self.proot)), 'question': time_question(self.proot) if IS_MAC and self.proot else None,
+                                               'videoBusy': bool(Handler.open.get('video')), 'card': bool(IS_MAC and self.proot and is_card(self.proot)), 'question': time_question(self.proot) if IS_MAC and self.proot else None,
                                                'backTo': bool(Handler.card and self.proot != Handler.card[0]),
                                                'picked': is_picked(self.proot)},
                                               ensure_ascii=False).encode('utf-8'))
@@ -1423,13 +1404,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({'ok': True})
             return self._send(404, b'{}')
         if p == '/api/open':
-            return self._json(open_source(str(data.get('path') or ''), bool(data.get('scan')), bool(data.get('reset'))))
+            return self._json(open_source(str(data.get('path') or ''), bool(data.get('scan'))))
         if p == '/api/place' and IS_MAC and data.get('kind') in PLACES:
             if Handler.job.get('running') or Handler.open.get('running') or Handler.open.get('video'):
                 return self._json({'ok': False, 'error': '正在读取或复制，等它做完再换'})
             try:
                 with PLACE_LOCK:        # 不用 Handler.lock：第一次读某块盘时系统会问要不要允许，等的时候不能卡住保存
-                    set_place(data['kind'], data.get('path') and str(data['path']), in_trial(str(data.get('root') or '')))
+                    set_place(data['kind'], data.get('path') and str(data['path']))
             except (ValueError, OSError) as ex:
                 return self._json({'ok': False, 'error': getattr(ex, 'strerror', None) or str(ex)})
             return self._json({'ok': True})
@@ -1492,7 +1473,7 @@ def swapped():
 
 
 def sources():
-    """首页列出的来源：插着的卡、自己选的文件夹、备份盘、试用。"""
+    """首页列出的来源：插着的卡、自己选的文件夹、备份盘。"""
     out = []
     for v in sorted(os.listdir('/Volumes')) if IS_MAC else []:
         base = os.path.join('/Volumes', v)
@@ -1507,9 +1488,7 @@ def sources():
     if arc['custom'] and not arc['offline'] and not any(s['path'] == photos for s in out):
         up = os.path.dirname(arc['path'])
         out.append({'kind': 'archive', 'name': os.path.basename(up) or up, 'path': photos})
-    if os.path.isdir(TRIAL_CARD):
-        out.append({'kind': 'trial', 'name': '试用', 'path': TRIAL_CARD})
-    return sorted(out, key=lambda s: ('card', 'folder', 'archive', 'trial').index(s['kind']))
+    return sorted(out, key=lambda s: ('card', 'folder', 'archive').index(s['kind']))
 
 
 def _run_scan(cmd, root):
@@ -1529,7 +1508,7 @@ def _run_scan(cmd, root):
         raise RuntimeError(last or '扫描失败')
 
 
-def open_source(path, scan=False, reset=False):
+def open_source(path, scan=False):
     src = next((s for s in sources() if s['path'] == path), None)
     if not src:
         return {'ok': False, 'error': '找不到了，是不是拔掉了？'}
@@ -1545,16 +1524,11 @@ def open_source(path, scan=False, reset=False):
         try:
             for f in (state_dir, _legacy_cache_names):     # App 一直开着，盘可能换过
                 f.cache_clear()
-            if src['kind'] == 'trial':
-                if reset:
-                    for d in ('备份盘', '待修图', '记录'):
-                        shutil.rmtree(os.path.join(TRIAL, d), ignore_errors=True)
-                os.makedirs(os.path.join(TRIAL_ARCHIVE, '照片'), exist_ok=True)
             has = lambda r, k: os.path.exists(os.path.join(state_dir(r, k), 'index.json'))
             ensure_state(path, WORK)
             if src['kind'] != 'archive' or scan or not has(path, WORK):
                 _run_scan('scan', path)
-            video = {'card': path, 'folder': path, 'trial': path, 'archive': os.path.join(os.path.dirname(path), '视频')}.get(src['kind'])
+            video = {'card': path, 'folder': path, 'archive': os.path.join(os.path.dirname(path), '视频')}.get(src['kind'])
             with Handler.lock:
                 Handler.proot, Handler.vroot = path, video if video and has(video, VWORK) else None
                 Handler.card, Handler.job, Handler._idx, Handler.uid = None, {'running': False}, None, _uid(path)
@@ -1617,8 +1591,6 @@ def cmd_serve(root, vroot, port, open_browser=True, page=''):
 def default_dest(kind, root=None):
     """photo = 初筛复制（以前的 _待修图）；photo-fine = 精选；video = 精筛视频。
     Mac 上放本机：~/Pictures/待修图、~/Movies/待剪辑（SD 卡迟早要格式化）。"""
-    if in_trial(root):
-        return os.path.join(TRIAL, '待修图' if kind != 'video' else '待剪辑')
     if IS_MAC:
         return os.path.expanduser({'photo': '~/Pictures/待修图/初筛', 'photo-fine': '~/Pictures/待修图',
                                    'video': '~/Movies/待剪辑'}[kind])
